@@ -1,0 +1,11 @@
+# --- Rust / Cargo ---
+/target/
+**/target/
+
+# --- локальные артефакты ---
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+config.toml

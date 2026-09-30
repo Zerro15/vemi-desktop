@@ -1,0 +1,230 @@
+[
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": "2026-10-02",
+        "end": null,
+        "evidence": "скинь отчёт до пятницы",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "Скинь отчёт до пятницы"
+      }
+    ],
+    "phrase": "скинь отчёт до пятницы"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": "2026-10-04",
+        "end": null,
+        "evidence": "встретимся до выходных",
+        "kind": "task",
+        "period": "2026-10-03..2026-10-04",
+        "start": null,
+        "title": "Встретимся до выходных"
+      }
+    ],
+    "phrase": "встретимся до выходных"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": "2026-10-04",
+        "end": null,
+        "evidence": "подготовь отчёт на выходных",
+        "kind": "task",
+        "period": "2026-10-03..2026-10-04",
+        "start": null,
+        "title": "Подготовь отчёт на выходных"
+      }
+    ],
+    "phrase": "подготовь отчёт на выходных"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": "2026-09-28",
+        "end": null,
+        "evidence": "напомни через 2 часа позвонить маме",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "Через 2 часа позвонить маме"
+      }
+    ],
+    "phrase": "напомни через 2 часа позвонить маме"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": "2026-10-21",
+        "end": null,
+        "evidence": "21-го октября сдать проект",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "21-го октября сдать проект"
+      }
+    ],
+    "phrase": "21-го октября сдать проект"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.7,
+        "due": null,
+        "end": null,
+        "evidence": "купить кофе",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "Купить кофе"
+      }
+    ],
+    "phrase": "купить кофе"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.7,
+        "due": null,
+        "end": null,
+        "evidence": "напомни позвонить Ивану",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "Позвонить Ивану"
+      }
+    ],
+    "phrase": "напомни позвонить Ивану"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "будильник пол шестого",
+        "kind": "task",
+        "period": null,
+        "start": null,
+        "title": "Будильник пол шестого"
+      }
+    ],
+    "phrase": "будильник пол шестого"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "созвон завтра в 15:00",
+        "kind": "event",
+        "period": null,
+        "start": "2026-09-29 15:00",
+        "title": "Созвон завтра в 15:00"
+      }
+    ],
+    "phrase": "созвон завтра в 15:00"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "встреча в четверг в 10:00",
+        "kind": "event",
+        "period": null,
+        "start": "2026-10-01 10:00",
+        "title": "Встреча в четверг в 10:00"
+      }
+    ],
+    "phrase": "встреча в четверг в 10:00"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "давай созвонимся завтра в 15:00",
+        "kind": "event",
+        "period": null,
+        "start": "2026-09-29 15:00",
+        "title": "Созвонимся завтра в 15:00"
+      }
+    ],
+    "phrase": "давай созвонимся завтра в 15:00"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "встреча двадцать первого октября в 10:00",
+        "kind": "event",
+        "period": null,
+        "start": "2026-10-21 10:00",
+        "title": "Встреча двадцать первого октября в 10:00"
+      }
+    ],
+    "phrase": "встреча двадцать первого октября в 10:00"
+  },
+  {
+    "candidates": [
+      {
+        "alternatives": [],
+        "confidence": 0.9,
+        "due": null,
+        "end": null,
+        "evidence": "встреча в восемь",
+        "kind": "event",
+        "period": null,
+        "start": "2026-09-28 20:00",
+        "title": "Встреча в восемь"
+      }
+    ],
+    "phrase": "встреча в восемь"
+  },
+  {
+    "candidates": [],
+    "phrase": "пришли 2 документа"
+  },
+  {
+    "candidates": [],
+    "phrase": "у меня 5 задач"
+  },
+  {
+    "candidates": [],
+    "phrase": "просто болтаем о жизни"
+  },
+  {
+    "candidates": [],
+    "phrase": "хорошая погода сегодня"
+  },
+  {
+    "candidates": [],
+    "phrase": "первое ноября"
+  }
+]
