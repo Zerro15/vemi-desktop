@@ -13,7 +13,7 @@ Original Author сохранён: `rybin <overg2413@gmail.com>`; GitHub identity
 | Часть | Источник | Что можно использовать после согласования |
 | --- | --- | --- |
 | Ports/adapters и use cases | `rust/crates/brain-core/src/ports.rs`, `brain-app/src/ingest.rs`, `brain-app/src/review.rs`, `brain-runtime/src/lib.rs` | Разделение domain, сценариев и I/O; конкретные порты сейчас ориентированы на candidate extraction |
-| SQLite и migrations | `brain-adapters/src/storage.rs`, `migrations/0001_init.sql`, `0002_schema_v1.sql` | WAL, последовательные миграции, raw/queue, FTS5, audit/outbox/sync state; schema требует Material-first решения |
+| SQLite и migrations | `brain-adapters/src/storage.rs`, `brain-adapters/migrations/0001_init.sql`, `brain-adapters/migrations/0002_schema_v1.sql` | WAL, последовательные миграции, raw/queue, FTS5, audit/outbox/sync state; schema требует Material-first решения |
 | UUID, revision, tombstones | `brain-core/src/id.rs`, `brain-adapters/src/repo/task.rs` | UUID v7, revision/updated_at/deleted_at, мягкое удаление; это задел, а не готовый sync/conflict protocol |
 | Audit и unit-of-work | `brain-core/src/ports.rs`, `brain-adapters/src/repo/audit.rs`, `brain-adapters/src/db.rs` | Атомарные изменения ingest/review и записи аудита; согласовать события Material |
 | Rust ↔ TS contract | `brain-contract/src/dto.rs`, `brain-contract/examples/export-bindings.rs`, `bindings/types.ts`, `CONTRACT.md` | DTO и Specta export; текущие типы не являются готовым Tauri bridge |
