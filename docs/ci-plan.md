@@ -4,6 +4,12 @@
 проверять cargo или UI пока нечего. Для каркаса: Markdown/ссылки, отсутствие секретов,
 `git diff --check`, подтверждение Git history и GitHub настроек.
 
+При настройке 2026-10-01 GitHub branch protection API вернул 403: private repo требует
+GitHub Pro. Review/запрет force push и заморозка import сейчас закреплены в workflow,
+но не обеспечены protection на сервере. Auto-delete branches выключен; repo остаётся private.
+После появления доступного protection включить review и запрет force/delete для main,
+а import branch заморозить. Это ограничение тарифного плана, не CI failure.
+
 После первого Rust workspace PR добавить реальный workflow на PR/push main:
 
 ```sh
