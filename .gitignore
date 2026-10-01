@@ -1,0 +1,17 @@
+target/
+node_modules/
+dist/
+build/
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+local-data/
+*.pem
+*.key
+.DS_Store
+Thumbs.db

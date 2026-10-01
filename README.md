@@ -1,0 +1,34 @@
+# Vemi Desktop
+
+Local-first клиент Vemi: материалы и их оригиналы прежде всего принадлежат пользователю
+и доступны на его устройстве. Cloud sync и cloud AI — будущие возможности с явным согласием.
+
+```text
+React / TypeScript UI
+        ↓
+Tauri 2
+        ↓
+Rust local core
+        ↓
+SQLite metadata/index/state + local original files
+        ↓ optional sync / cloud AI through HTTPS API
+FastAPI Vemi Cloud
+```
+
+## Состояние
+
+`main` — независимый документационный каркас, без продуктовой реализации.
+Работа Григория / `nedjik` сохранена без изменения commit/history/files в
+[`import/grisha-m0`](https://github.com/Zerro15/vemi-desktop/tree/import/grisha-m0).
+Исходная `vemi-frontend/rust-core` остаётся на месте. Import не является принятой
+реализацией Material-first Vemi и не вливается целиком в main.
+
+- [Архитектура и границы](docs/architecture.md)
+- [Карта сохранённого M0](docs/grisha-m0-review.md)
+- [Следующие задачи](docs/roadmap.md)
+- [План CI](docs/ci-plan.md)
+- [Workflow команды](CONTRIBUTING.md)
+- [Общая доска Vemi](https://github.com/users/Zerro15/projects/3)
+
+Ближайшее действие — согласовать Material-first domain model с Гришей.
+Никакой перенос продуктового кода в main не начат.
