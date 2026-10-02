@@ -59,18 +59,37 @@ impl App {
         actions: Vec<(ActionKind, String)>,
     ) -> Result<Material> {
         metadata.validate()?;
+        let previous = self.get(id)?;
+        if previous.revision != expected {
+            return Err(DomainError::Conflict);
+        }
+        if actions.len() > 100 {
+            return Err(DomainError::Invalid("До 100 производных действий".into()));
+        }
         let memory = Memory {
             text,
             metadata,
             confirmed_at: self.clock.now(),
         };
+        let mut reused = std::collections::HashSet::new();
         let actions = actions
             .into_iter()
-            .map(|(kind, title)| DerivedAction {
-                id: Id::new(),
-                material_id: id,
-                kind,
-                title,
+            .map(|(kind, title)| {
+                let retained = previous.actions.iter().enumerate().find(|(index, a)| {
+                    !reused.contains(index) && a.kind == kind && a.title == title
+                });
+                let action_id = if let Some((index, a)) = retained {
+                    reused.insert(index);
+                    a.id
+                } else {
+                    Id::new()
+                };
+                DerivedAction {
+                    id: action_id,
+                    material_id: id,
+                    kind,
+                    title,
+                }
             })
             .collect();
         self.repo

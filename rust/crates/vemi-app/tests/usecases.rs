@@ -193,3 +193,27 @@ fn unknown_id_is_not_found() {
     let (_dir, app) = setup(Arc::new(NoopAnalysis));
     assert!(matches!(app.get(Id::new()), Err(DomainError::NotFound)));
 }
+#[test]
+fn reconfirm_preserves_unchanged_action_ids() {
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
+    let m = capture(&app);
+    let m = app
+        .confirm(
+            m.id,
+            1,
+            "memory".into(),
+            m.metadata.clone(),
+            vec![(ActionKind::Task, "Review".into())],
+        )
+        .unwrap();
+    let confirmed = app
+        .confirm(
+            m.id,
+            m.revision,
+            "edited memory".into(),
+            m.metadata.clone(),
+            vec![(ActionKind::Task, "Review".into())],
+        )
+        .unwrap();
+    assert_eq!(confirmed.actions[0].id, m.actions[0].id);
+}

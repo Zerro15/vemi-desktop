@@ -1,0 +1,40 @@
+{
+  "name": "@vemi/desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "npm run typecheck && vite build",
+    "desktop": "tauri dev",
+    "desktop:build": "tauri build --no-bundle",
+    "native:smoke": "node scripts/native-smoke.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "@tauri-apps/api": "2.12.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/node": "^22",
+    "typescript": "5.9.3",
+    "vite": "8.3.2",
+    "@vitejs/plugin-react": "6.1.1",
+    "vitest": "5.0.3",
+    "jsdom": "27.2.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.7",
+    "eslint": "10.11.0",
+    "@eslint/js": "10.0.1",
+    "typescript-eslint": "8.71.0",
+    "globals": "^16.5.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "playwright": "1.63.0"
+  }
+}
