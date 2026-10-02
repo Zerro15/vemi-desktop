@@ -1,0 +1,22 @@
+name: Immutable M0 audit
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 065cee9fa0a898eef5a5d32a344386d9ba3ddf07
+      - run: test "$(git rev-parse HEAD)" = 065cee9fa0a898eef5a5d32a344386d9ba3ddf07
+      - run: test "$(git rev-parse HEAD^{tree})" = e0e10a44b20c553037f70b661f7dc8de8c6b6a4f
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo test --locked
+        working-directory: rust
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: rust
+      - run: cargo fmt --all -- --check
+        working-directory: rust

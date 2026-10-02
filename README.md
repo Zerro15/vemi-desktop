@@ -30,5 +30,6 @@ FastAPI Vemi Cloud
 - [Workflow команды](CONTRIBUTING.md)
 - [Общая доска Vemi](https://github.com/users/Zerro15/projects/3)
 
-Ближайшее действие — согласовать Material-first domain model с Гришей.
-Никакой перенос продуктового кода в main не начат.
+Material-first domain принят в рамках поручения Богдана на #1–#4.
+План хранения: [Material](docs/material-model.md), [vault](docs/storage.md),
+[provenance переноса](docs/migration.md). Продуктовый перенос следует отдельными PR.
