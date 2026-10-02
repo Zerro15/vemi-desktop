@@ -14,3 +14,12 @@ vemi-core: Material/domain/ports без I/O. vemi-storage: Markdown vault и SQL
 Reindex пока синхронно сканирует managed snapshots (O(n)); watcher/incremental indexing
 и benchmarks нужны до больших vault. Это минимальная foundation, без production AI.
 Документы: [storage](../docs/storage.md), [domain](../docs/material-model.md).
+
+```text
+cargo run -p vemi-cli --bin vemi-dev -- --vault ../local-data/dev capture-text "Title" "Offline note"
+cargo run -p vemi-cli --bin vemi-dev -- --vault ../local-data/dev search "note"
+```
+
+vemi-app содержит capture/update/confirm/reanalyze use-cases через core ports;
+vemi-runtime собирает только local Vault + NoopAnalysis + SystemClock. vemi-cli —
+developer interface; каждая команда открывает/закрывает vault, что проверяет restart persistence.

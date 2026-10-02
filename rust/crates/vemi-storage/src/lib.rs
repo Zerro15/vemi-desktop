@@ -2,3 +2,62 @@
 pub mod db;
 mod vault;
 pub use vault::Vault;
+use vemi_core::{
+    error::Result,
+    id::Id,
+    model::Material,
+    ports::{Capture, Change, MaterialRepository},
+};
+impl MaterialRepository for Vault {
+    fn capture(&self, input: Capture) -> Result<Material> {
+        match input {
+            Capture::Text { metadata, body } => self.capture_text(metadata, body),
+            Capture::Url {
+                metadata,
+                url,
+                body,
+            } => self.capture_url(metadata, url, body),
+            Capture::File { metadata, path } => self.capture_file(metadata, &path),
+        }
+    }
+    fn get(&self, id: Id) -> Result<Material> {
+        Vault::get(self, id)
+    }
+    fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
+        Vault::list(self, offset, limit, memory_only)
+    }
+    fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>> {
+        Vault::search(self, query, limit)
+    }
+    fn read_original(&self, id: Id) -> Result<Vec<u8>> {
+        Vault::read_original(self, id)
+    }
+    fn change(&self, id: Id, expected: u32, change: Change) -> Result<Material> {
+        let label = match &change {
+            Change::Metadata(_) => "metadata",
+            Change::Confirm { .. } => "confirm",
+            Change::Analysis(_) => "analysis",
+            Change::Policy(_) => "policy",
+            Change::Delete(_) => "soft_delete",
+        };
+        self.mutate(id, expected, label, |m| {
+            match change {
+                Change::Metadata(metadata) => {
+                    m.metadata = metadata.clone();
+                    if let Some(memory) = &mut m.confirmed {
+                        memory.metadata = metadata;
+                    }
+                }
+                Change::Confirm { memory, actions } => {
+                    m.metadata = memory.metadata.clone();
+                    m.confirmed = Some(memory);
+                    m.actions = actions;
+                }
+                Change::Analysis(analysis) => m.analysis = analysis,
+                Change::Policy(policy) => m.policy = policy,
+                Change::Delete(at) => m.deleted_at = Some(at),
+            };
+            Ok(())
+        })
+    }
+}

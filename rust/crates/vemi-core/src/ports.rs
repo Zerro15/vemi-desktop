@@ -26,3 +26,56 @@ pub trait AuditLog: Send + Sync {
 pub trait UnitOfWork {
     fn transaction<T>(&self, f: &mut dyn FnMut() -> Result<T>) -> Result<T>;
 }
+
+use crate::model::{Analysis, DerivedAction, Material, Memory, Metadata, Policy};
+use std::path::PathBuf;
+pub enum Capture {
+    Text {
+        metadata: Metadata,
+        body: String,
+    },
+    Url {
+        metadata: Metadata,
+        url: String,
+        body: String,
+    },
+    /// Trusted native/CLI file selection, never deserialized from web DTO.
+    File {
+        metadata: Metadata,
+        path: PathBuf,
+    },
+}
+pub enum Change {
+    Metadata(Metadata),
+    Confirm {
+        memory: Memory,
+        actions: Vec<DerivedAction>,
+    },
+    Analysis(Analysis),
+    Policy(Policy),
+    Delete(DateTime<Utc>),
+}
+pub trait MaterialRepository: Send + Sync {
+    fn capture(&self, input: Capture) -> Result<Material>;
+    fn get(&self, id: Id) -> Result<Material>;
+    fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>>;
+    fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>>;
+    fn change(&self, id: Id, expected: u32, change: Change) -> Result<Material>;
+    fn read_original(&self, id: Id) -> Result<Vec<u8>>;
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisLocation {
+    Local,
+    Cloud,
+}
+pub trait AnalysisProvider: Send + Sync {
+    fn location(&self) -> AnalysisLocation;
+    fn analyze(&self, material: &Material) -> Result<Analysis>;
+}
+pub struct SyncReceipt {
+    pub etag: String,
+}
+/// Implementations must check consent; runtime currently has no network adapter.
+pub trait SyncProvider: Send + Sync {
+    fn sync(&self, material: &Material) -> Result<SyncReceipt>;
+}
