@@ -100,6 +100,15 @@ try {
   const doc = await readFile(join(vault, `materials/${id}/source.md`), 'utf8');
   assert(doc.includes(`confirmed ${token}`)); assert(doc.endsWith(`source ${token}`));
   evidence.checks.push('restart_fts_open_metadata_confirm_memory_preserved_by_noop');
+  await page.getByLabel('Название материала').fill('Unsaved title');
+  await page.getByLabel('Текст памяти').fill('Unsaved memory');
+  await click('Повторить локальный анализ'); await waitRevision(5);
+  assert.equal(await page.getByLabel('Название материала').inputValue(), 'Unsaved title');
+  assert.equal(await page.getByLabel('Текст памяти').inputValue(), 'Unsaved memory');
+  await click('Обновить данные');
+  await page.getByLabel('Название материала').filter({ visible: true }).waitFor();
+  assert.equal(await page.getByLabel('Название материала').inputValue(), editedTitle);
+  evidence.checks.push('reanalysis_preserves_unsaved_drafts_explicit_reload_restores_saved_data');
   await page.screenshot({ path: join(output, 'memory.png') });
   await click('Главная');
   await page.getByLabel('Название', { exact: true }).fill(`File ${token}`);

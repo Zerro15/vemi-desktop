@@ -38,6 +38,29 @@ async function captured() {
   return { api, user, ...rendered };
 }
 describe('local desktop UI', () => {
+  it('preserves unsaved drafts across reanalysis and policy saves using the new revision', async () => {
+    const { api, user } = await captured();
+    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Draft title');
+    await user.clear(screen.getByLabelText('Текст памяти')); await user.type(screen.getByLabelText('Текст памяти'), 'Draft memory');
+    await user.type(screen.getByLabelText('Теги через запятую'), 'draft, tags');
+    await user.type(screen.getByLabelText('Название действия (необязательно)'), 'Draft task');
+    await user.click(screen.getByRole('button', { name: 'Повторить локальный анализ' }));
+    await waitFor(() => expect(api.items[0].revision).toBe(2));
+    await user.click(screen.getByLabelText('Разрешить sync (будущий этап)'));
+    await user.click(screen.getByRole('button', { name: 'Сохранить разрешения' }));
+    await waitFor(() => expect(api.items[0].revision).toBe(3));
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Draft title');
+    expect((screen.getByLabelText('Текст памяти') as HTMLTextAreaElement).value).toBe('Draft memory');
+    expect((screen.getByLabelText('Теги через запятую') as HTMLInputElement).value).toBe('draft, tags');
+    expect(api.items[0].metadata.title).toBe('Local text');
+    const confirm = vi.spyOn(api, 'confirmMaterial');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить Memory' }));
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ expectedRevision: 3, text: 'Draft memory', actions: [{ kind: 'task', title: 'Draft task' }] }));
+    await waitFor(() => expect((screen.getByLabelText('Название действия (необязательно)') as HTMLInputElement).value).toBe(''));
+    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Discard on explicit reload');
+    await user.click(screen.getByRole('button', { name: 'Обновить данные' }));
+    await waitFor(() => expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Draft title'));
+  });
   it('captures, edits metadata, confirms memory and preserves it during reanalysis', async () => {
     const { api, user } = await captured();
     await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Edited');

@@ -9,6 +9,7 @@ export function App({ api }: { api: VemiApi }) {
   const [view, setView] = useState<View>('Главная');
   const [items, setItems] = useState<MaterialDto[]>([]);
   const [selected, setSelected] = useState<MaterialDto | null>(null);
+  const [selectionSerial, setSelectionSerial] = useState(0);
   const [error, setError] = useState<CommandError | null>(null);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -52,12 +53,13 @@ export function App({ api }: { api: VemiApi }) {
       setSelected(material.deletedAt ? null : material);
       if (clearCapture) { setTitle(''); setBody(''); setUrl(''); }
       await refresh();
+      return material;
     } catch (e) { const issue = localError(e); if (issue.code !== 'cancelled') setError(issue); }
     finally { setBusy(false); }
   }
   async function open(id: string) {
     setError(null);
-    try { setSelected(await api.getMaterial(id)); } catch (e) { setError(localError(e)); }
+    try { setSelected(await api.getMaterial(id)); setSelectionSerial(n => n + 1); } catch (e) { setError(localError(e)); }
   }
   function capture(e: FormEvent) {
     e.preventDefault();
@@ -88,12 +90,12 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>
     </main>
-    {selected && <Detail key={`${selected.id}-${selected.revision}`} material={selected} api={api} busy={busy} operate={operate} reload={() => void open(selected.id)} report={e => setError(localError(e))} />}
+    {selected && <Detail key={`${selected.id}-${selectionSerial}`} material={selected} api={api} busy={busy} operate={operate} reload={() => void open(selected.id)} report={e => setError(localError(e))} />}
   </div>;
 }
 function Detail({ material: m, api, busy, operate, reload, report }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
-  operate: (fn: () => Promise<MaterialDto>) => Promise<void>;
+  operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   reload: () => void; report: (e: unknown) => void;
 }) {
   const [fields, setFields] = useState(m.metadata);
@@ -107,6 +109,10 @@ function Detail({ material: m, api, busy, operate, reload, report }: {
   const field = (key: 'title' | 'category' | 'project', value: string) => setFields(prev => ({ ...prev, [key]: value }));
   const currentMetadata = { ...fields, tags: tagInput.split(',').map(s => s.trim()).filter(Boolean) };
   async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
+  async function confirm() {
+    const result = await operate(() => api.confirmMaterial({ ...mutation, text: memory, metadata: currentMetadata, actions: [...m.actions.map(a => ({ kind: a.kind, title: a.title })), ...(actionTitle.trim() ? [{ kind: actionKind, title: actionTitle.trim() }] : [])] }));
+    if (result) setActionTitle('');
+  }
   return <aside aria-label="Материал"><h2>{m.metadata.title}</h2><p className="hint" data-testid="material-identity">{m.kind} · revision {m.revision}<br />{m.id}</p>
     <button disabled={busy} onClick={reload}>Обновить данные</button>
     <h3>Исходник</h3>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Локальный оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre>
@@ -117,7 +123,7 @@ function Detail({ material: m, api, busy, operate, reload, report }: {
     <h3>Подтверждённая память</h3><label>Текст памяти<textarea maxLength={1024 * 1024} value={memory} onChange={e => setMemory(e.target.value)} /></label>
     {m.actions.map(a => <p key={a.id}>{a.kind}: {a.title}</p>)}
     <label>Производное действие<select value={actionKind} onChange={e => setActionKind(e.target.value as ActionInput['kind'])}><option value="task">Task</option><option value="event">Event</option><option value="note">Note</option></select></label><label>Название действия (необязательно)<input maxLength={200} value={actionTitle} onChange={e => setActionTitle(e.target.value)} /></label>
-    <button className="primary" disabled={busy} onClick={() => void operate(() => api.confirmMaterial({ ...mutation, text: memory, metadata: currentMetadata, actions: [...m.actions.map(a => ({ kind: a.kind, title: a.title })), ...(actionTitle.trim() ? [{ kind: actionKind, title: actionTitle.trim() }] : [])] }))}>Подтвердить Memory</button>
+    <button className="primary" disabled={busy} onClick={() => void confirm()}>Подтвердить Memory</button>
     <h3>Анализ</h3><p className="hint">Локальная модель ещё не подключена. Noop возвращает пустые предложения; ваши исправления сохраняются.</p>{m.analysis.summary && <p>{m.analysis.summary}</p>}<button disabled={busy} onClick={() => void operate(() => api.reanalyzeMaterial(mutation))}>Повторить локальный анализ</button>
     <h3>Разрешения Material</h3><label className="check"><input type="checkbox" checked={policy.syncAllowed} onChange={e => setPolicy(p => ({ ...p, syncAllowed: e.target.checked }))} />Разрешить sync (будущий этап)</label><label className="check"><input type="checkbox" checked={policy.cloudAiAllowed} onChange={e => setPolicy(p => ({ ...p, cloudAiAllowed: e.target.checked }))} />Разрешить cloud AI (будущий этап)</label><button disabled={busy} onClick={() => void operate(() => api.setStoragePolicy({ ...mutation, policy }))}>Сохранить разрешения</button>
     <p className="hint">Изменение разрешений не запускает передачу. Cloud AI и sync пока недоступны.</p>
