@@ -1,0 +1,21 @@
+name: Sync protocol model
+on:
+  push:
+    paths: ['tools/sync-simulator/**', 'docs/sync-*.md', 'docs/material-transport-v1.md', 'docs/conflict-matrix.md', '.github/workflows/sync-model.yml']
+  pull_request:
+    paths: ['tools/sync-simulator/**', 'docs/sync-*.md', 'docs/material-transport-v1.md', 'docs/conflict-matrix.md', '.github/workflows/sync-model.yml']
+permissions:
+  contents: read
+jobs:
+  model:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tools/sync-simulator -v
+      - run: python tools/sync-simulator/run.py --seed 8128
