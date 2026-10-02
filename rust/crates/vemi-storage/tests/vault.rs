@@ -1,0 +1,363 @@
+use std::fs;
+use tempfile::TempDir;
+use vemi_core::{
+    error::DomainError,
+    model::{MaterialKind, Memory, Metadata, Policy},
+};
+use vemi_storage::Vault;
+#[cfg(windows)]
+#[test]
+fn windows_junction_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let junction = d.path().join("materials");
+    let result = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "junction fixture creation failed");
+    assert!(Vault::open(d.path()).is_err());
+    // remove_dir removes the junction itself, not the target tree.
+    fs::remove_dir(&junction).unwrap();
+    assert!(outside.path().exists());
+}
+fn meta(title: &str) -> Metadata {
+    Metadata {
+        title: title.into(),
+        ..Default::default()
+    }
+}
+fn vault() -> (TempDir, Vault) {
+    let d = tempfile::tempdir().unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    (d, v)
+}
+fn source(d: &TempDir, id: impl std::fmt::Display) -> std::path::PathBuf {
+    d.path().join(format!("materials/{id}/source.md"))
+}
+
+#[test]
+fn text_persists_restart_with_markdown_truth() {
+    let (d, v) = vault();
+    let m = v
+        .capture_text(meta("Alpha"), "offline persistence".into())
+        .unwrap();
+    let path = source(&d, m.id);
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .ends_with("offline persistence")
+    );
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.get(m.id).unwrap(), m);
+    assert_eq!(v.search("persistence", 10).unwrap().len(), 1);
+}
+#[test]
+fn metadata_search_and_quoted_sql_inputs() {
+    let (_, v) = vault();
+    let mut metadata = meta("'; DROP TABLE materials; --");
+    metadata.tags = vec!["alpha".into()];
+    v.capture_text(metadata, "risks".into()).unwrap();
+    assert_eq!(v.search("alpha", 10).unwrap().len(), 1);
+    assert_eq!(v.list(0, 10, false).unwrap().len(), 1);
+    assert!(v.search("\" OR 1=1 --", 10).is_ok());
+}
+#[test]
+fn update_revision_conflict() {
+    let (_, v) = vault();
+    let m = v.capture_text(meta("Before"), "text".into()).unwrap();
+    let changed = v.update_metadata(m.id, m.revision, meta("After")).unwrap();
+    assert_eq!(changed.revision, 2);
+    assert!(matches!(
+        v.update_metadata(m.id, 1, meta("Lost update")),
+        Err(DomainError::Conflict)
+    ));
+}
+#[test]
+fn confirm_memory_persists() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Memory"), "source".into()).unwrap();
+    let m = v
+        .mutate(m.id, 1, "confirm", |m| {
+            m.confirmed = Some(Memory {
+                text: "user correction".into(),
+                metadata: m.metadata.clone(),
+                confirmed_at: chrono::Utc::now(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(v.list(0, 10, true).unwrap().len(), 1);
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(
+        v.get(m.id).unwrap().confirmed.unwrap().text,
+        "user correction"
+    );
+}
+#[test]
+fn soft_delete_retains_sources_and_hides_search() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Delete"), "needle".into()).unwrap();
+    v.soft_delete(m.id, 1).unwrap();
+    assert!(source(&d, m.id).exists());
+    assert!(v.get(m.id).unwrap().deleted_at.is_some());
+    assert!(v.list(0, 10, false).unwrap().is_empty());
+    assert!(v.search("needle", 10).unwrap().is_empty());
+    drop(v);
+    assert!(
+        Vault::open(d.path())
+            .unwrap()
+            .get(m.id)
+            .unwrap()
+            .deleted_at
+            .is_some()
+    );
+}
+#[test]
+fn file_import_copy_collision_safe_and_persists() {
+    let (d, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    let p = original.path().join("example.pdf");
+    fs::write(&p, b"%PDF-1.7\nsmall fixture").unwrap();
+    let a = v.capture_file(meta("PDF"), &p).unwrap();
+    let b = v.capture_file(meta("PDF again"), &p).unwrap();
+    assert_eq!(a.kind, MaterialKind::Pdf);
+    assert_ne!(a.original_ref, b.original_ref);
+    assert!(p.exists());
+    assert_eq!(fs::read(&p).unwrap(), v.read_original(a.id).unwrap());
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.read_original(a.id).unwrap(), b"%PDF-1.7\nsmall fixture");
+    assert!(d.path().join(a.original_ref.unwrap()).is_file());
+}
+#[test]
+fn binary_not_stored_in_sqlite() {
+    let (d, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    let p = original.path().join("x.bin");
+    fs::write(&p, b"binary-unique-original-only-32786").unwrap();
+    let m = v.capture_file(meta("File"), &p).unwrap();
+    drop(v);
+    let conn = rusqlite::Connection::open(d.path().join("index.sqlite3")).unwrap();
+    let snapshot: String = conn
+        .query_row(
+            "SELECT snapshot FROM materials WHERE id=?1",
+            [m.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!snapshot.contains("binary-unique-original"));
+}
+#[test]
+fn policies_survive_independently() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Private"), "secret".into()).unwrap();
+    assert!(m.policy.is_local_only());
+    v.mutate(m.id, 1, "policy", |m| {
+        m.policy = Policy {
+            sync_allowed: true,
+            cloud_ai_allowed: false,
+        };
+        Ok(())
+    })
+    .unwrap();
+    drop(v);
+    let p = Vault::open(d.path()).unwrap().get(m.id).unwrap().policy;
+    assert!(p.sync_allowed);
+    assert!(!p.cloud_ai_allowed);
+}
+#[test]
+fn external_markdown_edit_reindexes_and_conflicts() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Edited"), "old body".into()).unwrap();
+    let p = source(&d, m.id);
+    let doc = fs::read_to_string(&p).unwrap();
+    fs::write(&p, doc.replace("old body", "replacement needle")).unwrap();
+    assert_eq!(v.search("needle", 10).unwrap().len(), 1);
+    assert_eq!(v.get(m.id).unwrap().body, "replacement needle");
+    assert!(matches!(
+        v.update_metadata(m.id, 1, meta("stale")),
+        Err(DomainError::Conflict)
+    ));
+}
+#[test]
+fn rebuild_index_from_files() {
+    let (d, v) = vault();
+    let m = v
+        .capture_text(meta("Recover"), "source-of-truth".into())
+        .unwrap();
+    drop(v);
+    fs::remove_file(d.path().join("index.sqlite3")).unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.get(m.id).unwrap(), m);
+    assert_eq!(v.search("truth", 10).unwrap().len(), 1);
+}
+#[test]
+fn malformed_document_never_silently_overwritten() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Broken"), "keep".into()).unwrap();
+    let p = source(&d, m.id);
+    fs::write(&p, "broken").unwrap();
+    assert!(matches!(v.reindex(), Err(DomainError::Corrupt)));
+    assert_eq!(fs::read_to_string(p).unwrap(), "broken");
+}
+#[test]
+fn missing_document_is_corrupt_not_silent_delete() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Missing"), "keep".into()).unwrap();
+    fs::remove_file(source(&d, m.id)).unwrap();
+    assert!(matches!(v.reindex(), Err(DomainError::Corrupt)));
+}
+#[test]
+fn missing_original_detected_without_erasing_metadata() {
+    let (d, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    let p = original.path().join("x.bin");
+    fs::write(&p, "fixture").unwrap();
+    let m = v.capture_file(meta("File"), &p).unwrap();
+    fs::remove_file(d.path().join(m.original_ref.unwrap())).unwrap();
+    assert!(matches!(v.get(m.id), Err(DomainError::MissingOriginal)));
+    assert!(source(&d, m.id).exists());
+}
+#[test]
+fn corrupted_database_preserved() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("index.sqlite3"), "broken sqlite").unwrap();
+    assert!(matches!(Vault::open(d.path()), Err(DomainError::Corrupt)));
+    assert_eq!(
+        fs::read(d.path().join("index.sqlite3")).unwrap(),
+        b"broken sqlite"
+    );
+}
+#[test]
+fn unsafe_references_rejected() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Safe"), "source".into()).unwrap();
+    let p = source(&d, m.id);
+    let doc = fs::read_to_string(&p).unwrap();
+    fs::write(
+        &p,
+        doc.replace("\"originalRef\": null", "\"originalRef\": \"../../secret\""),
+    )
+    .unwrap();
+    assert!(v.get(m.id).is_err());
+}
+#[test]
+fn directories_and_oversized_files_rejected() {
+    let (_, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    assert!(v.capture_file(meta("Dir"), original.path()).is_err());
+    let p = original.path().join("large.bin");
+    fs::File::create(&p)
+        .unwrap()
+        .set_len(33 * 1024 * 1024)
+        .unwrap();
+    assert!(v.capture_file(meta("Large"), &p).is_err());
+}
+#[test]
+fn url_capture_never_accesses_network() {
+    let (_, v) = vault();
+    let m = v
+        .capture_url(
+            meta("URL"),
+            "https://example.invalid/unreachable".into(),
+            "user text".into(),
+        )
+        .unwrap();
+    assert_eq!(m.kind, MaterialKind::Url);
+    assert_eq!(m.body, "user text");
+    assert!(
+        v.capture_url(meta("Bad"), "file:///secret".into(), String::new())
+            .is_err()
+    );
+}
+#[test]
+fn exclusive_lock_prevents_second_writer() {
+    let (d, v) = vault();
+    assert!(Vault::open(d.path()).is_err());
+    drop(v);
+    assert!(Vault::open(d.path()).is_ok());
+}
+#[test]
+fn deleted_material_cannot_be_mutated() {
+    let (_, v) = vault();
+    let m = v.capture_text(meta("Dead"), "source".into()).unwrap();
+    v.soft_delete(m.id, 1).unwrap();
+    assert!(matches!(
+        v.update_metadata(m.id, 2, meta("Changed")),
+        Err(DomainError::NotFound)
+    ));
+}
+#[test]
+fn pagination_and_limits() {
+    let (_, v) = vault();
+    for i in 0..3 {
+        v.capture_text(meta(&format!("M{i}")), "body".into())
+            .unwrap();
+    }
+    assert_eq!(v.list(0, 2, false).unwrap().len(), 2);
+    assert_eq!(v.list(2, 2, false).unwrap().len(), 1);
+    assert!(v.list(0, 101, false).is_err());
+}
+#[test]
+fn identity_change_rejected() {
+    let (_, v) = vault();
+    let m = v.capture_text(meta("Identity"), "body".into()).unwrap();
+    assert!(
+        v.mutate(m.id, 1, "bad", |m| {
+            m.id = vemi_core::id::Id::new();
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(v.get(m.id).unwrap().revision, 1);
+}
+#[cfg(unix)]
+#[test]
+fn symlink_original_and_managed_dir_rejected() {
+    let (d, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    fs::write(original.path().join("x"), "secret").unwrap();
+    std::os::unix::fs::symlink(original.path().join("x"), original.path().join("link")).unwrap();
+    assert!(
+        v.capture_file(meta("Link"), &original.path().join("link"))
+            .is_err()
+    );
+    let m = v.capture_text(meta("Safe"), "text".into()).unwrap();
+    let p = source(&d, m.id);
+    fs::remove_file(&p).unwrap();
+    std::os::unix::fs::symlink(original.path().join("x"), &p).unwrap();
+    assert!(v.get(m.id).is_err());
+}
+#[test]
+fn text_limit_rejects_before_document_write() {
+    let (d, v) = vault();
+    assert!(
+        v.capture_text(meta("Too much"), "x".repeat(1024 * 1024 + 1))
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(d.path().join("materials")).unwrap().count(), 0);
+}
+#[test]
+fn file_soft_delete_keeps_imported_and_user_original() {
+    let (d, v) = vault();
+    let original = tempfile::tempdir().unwrap();
+    let p = original.path().join("sample.txt");
+    fs::write(&p, "user data").unwrap();
+    let m = v.capture_file(meta("File"), &p).unwrap();
+    v.soft_delete(m.id, 1).unwrap();
+    assert!(p.exists());
+    assert!(d.path().join(m.original_ref.unwrap()).exists());
+}
+#[test]
+fn invalid_metadata_keeps_previous_file() {
+    let (d, v) = vault();
+    let m = v.capture_text(meta("Keep"), "text".into()).unwrap();
+    let before = fs::read(source(&d, m.id)).unwrap();
+    assert!(v.update_metadata(m.id, 1, meta("")).is_err());
+    assert_eq!(fs::read(source(&d, m.id)).unwrap(), before);
+}
