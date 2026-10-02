@@ -17,7 +17,7 @@ FastAPI Vemi Cloud
 
 ## Состояние
 
-`main` — независимый документационный каркас, без продуктовой реализации.
+`main` — независимая обычная PR история с Material-first Rust core и local storage.
 Работа Григория / `nedjik` сохранена без изменения commit/history/files в
 [`import/grisha-m0`](https://github.com/Zerro15/vemi-desktop/tree/import/grisha-m0).
 Исходная `vemi-frontend/rust-core` остаётся на месте. Import не является принятой
@@ -32,4 +32,5 @@ FastAPI Vemi Cloud
 
 Material-first domain принят в рамках поручения Богдана на #1–#4.
 План хранения: [Material](docs/material-model.md), [vault](docs/storage.md),
-[provenance переноса](docs/migration.md). Продуктовый перенос следует отдельными PR.
+[provenance переноса](docs/migration.md). Проверки/CLI — в [rust/README.md](rust/README.md).
+Rust DTO и generated TypeScript описаны в [UI contract](docs/ui-contract.md).
