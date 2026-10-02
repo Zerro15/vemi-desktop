@@ -15,4 +15,5 @@ Author `rybin <overg2413@gmail.com>`, tree `e0e10a44b20c553037f70b661f7dc8de8c6b
 
 Extraction/time parser/cascade, task/event repository schema и интеграционные планы
 остаются в archive. Их перенос требует отдельной задачи; Noop не заявляет AI качество.
-Реальные результаты baseline и новых проверок будут записаны в evidence после запуска.
+Реальные 69 baseline тестов, 63 новых Rust теста и native E2E записаны в
+[foundation validation](foundation-validation.md).

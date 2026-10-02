@@ -44,3 +44,57 @@ jobs:
           name: windows-local-cli
           path: rust/target/debug/vemi-dev.exe
           if-no-files-found: error
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+  windows-desktop:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: npm ci
+      - run: npm run build
+      - name: Validate native smoke scripts
+        shell: powershell
+        run: |
+          node --check scripts/native-smoke.mjs
+          $taskTokens=$null
+          $taskErrors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'scripts/select-fixture.ps1'),[ref]$taskTokens,[ref]$taskErrors) > $null
+          if ($taskErrors.Count) { throw 'Invalid Windows smoke script' }
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: npm exec tauri build -- --debug --no-bundle -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-debug
+          path: apps/desktop/src-tauri/target/debug/vemi-desktop.exe
+          if-no-files-found: error

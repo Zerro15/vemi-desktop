@@ -21,7 +21,7 @@ main → feature/<issue>-short-name → PR → review → CI → merge
 - Статусы: Бэклог → Можно брать → В работе → На проверке → Готово.
   Done только после merge, validation и выполнения критериев. CI сам по себе не разрешает merge.
 - Merge — после review и решения Богдана. Проверки описаны в [ci-plan.md](docs/ci-plan.md).
-  Пока main содержит только документы, проверяются ссылки, формат и `git diff --check`.
+  Rust/UI/native CI реальный; native offline smoke сохраняет отдельные evidence.
 - Не использовать force push, `git reset --hard`, `git clean` и не отправлять секреты в Git.
 
 ## Источник M0 и авторство

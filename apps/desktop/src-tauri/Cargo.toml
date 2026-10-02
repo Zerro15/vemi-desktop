@@ -1,0 +1,22 @@
+[package]
+name = "vemi-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+vemi-app = { path = "../../../rust/crates/vemi-app" }
+vemi-runtime = { path = "../../../rust/crates/vemi-runtime" }
+vemi-contract = { path = "../../../rust/crates/vemi-contract" }
+rfd = "0.15"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

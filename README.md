@@ -34,3 +34,7 @@ Material-first domain принят в рамках поручения Богда
 План хранения: [Material](docs/material-model.md), [vault](docs/storage.md),
 [provenance переноса](docs/migration.md). Проверки/CLI — в [rust/README.md](rust/README.md).
 Rust DTO и generated TypeScript описаны в [UI contract](docs/ui-contract.md).
+React/Tauri local shell, команды запуска и native smoke — в
+[Desktop development](docs/desktop-development.md). Cloud sync/auth/AI integration не реализованы.
+Результаты M0 tests, Linux/Windows CI, review и реального native E2E — в
+[foundation validation](docs/foundation-validation.md).

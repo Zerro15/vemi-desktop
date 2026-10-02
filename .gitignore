@@ -16,3 +16,8 @@ local-data/
 .DS_Store
 Thumbs.db
 bindings/types.generated.ts
+apps/desktop/src-tauri/gen/
+apps/desktop/native-smoke-output/
+apps/desktop/src-tauri/icons/*
+!apps/desktop/src-tauri/icons/icon.png
+!apps/desktop/src-tauri/icons/icon.ico
