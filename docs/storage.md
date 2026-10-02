@@ -1,0 +1,37 @@
+# Vault, source of truth и восстановление
+
+Managed vault: `materials/<uuid>/source.md`, `originals/<uuid>/source.<extension>`,
+`index.sqlite3`. Каждый Material, включая binary, имеет source.md: JSON metadata
+в ограниченном front matter + свободный Markdown body. Text/URL body и confirmed
+memory хранятся в .md; SQLite содержит производный индекс, FTS5, audit/state.
+Binary originals — обычные файлы, не SQL BLOB. Исходный выбранный файл копируется,
+не перемещается и не удаляется. UUID directory исключает filename collisions.
+
+Markdown — канонический snapshot Material, включая revision/policy/tombstone.
+После restart/reindex изменения body из файла обновляют FTS; metadata edit/import
+валидируется. SQLite можно восстановить сканированием managed source.md; audit
+history не восстановима из текущего snapshot, это явно operational data.
+Malformed document/missing original/corrupt DB возвращают структурированную ошибку,
+никакого молчаливого удаления или создания пустой замены.
+
+## Запись и crash recovery
+
+Все операции одного vault сериализованы. Запись: проверка revision/размеров →
+temporary file в том же directory → flush/fsync → atomic replace source.md →
+SQLite transaction index/FTS/audit. Если DB commit не удался, файл остаётся truth;
+reindex восстанавливает индекс. Политики/текст не переносятся из старой DB поверх файла.
+Сбой до rename оставляет старый source.md. Незавершённые temp files не являются Materials.
+
+## Границы доверия
+
+UI не задаёт vault-relative paths для записи; Rust создаёт UUID paths. Import принимает
+выбранный OS файл, только regular file, bounded size; filename не используется как path.
+Reject traversal/absolute refs/Windows drive/UNC/colon/backslash, symlink/reparse points
+в managed directories. Ссылки разрешаются внутри canonical vault, ошибки не содержат
+абсолютных пользовательских путей. SQLite запросы параметризованы, FTS input quoted.
+Vault не предназначен для конкурентного редактирования злонамеренным OS процессом;
+защита от такого процесса требует OS isolation, не IPC проверки.
+
+Soft delete сохраняет source/original и tombstone; purge/retention/restore UI — будущая
+отдельная задача. Local-only не отправляется в telemetry, API, sync или AI service.
+В foundation отсутствуют сетевые адаптеры и встроенные credentials.

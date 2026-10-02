@@ -1,53 +1,43 @@
-# Vemi Desktop: принятое направление
+# Vemi Desktop: local-first foundation
 
-## Local-first и границы
+Решение Богдана от 2026-10-02 (Issue #1): Codex поручено выполнить #1–#4;
+ожидание отдельного ответа Гриши снято для этого прохода. Исходный M0 остаётся архивом.
 
-Vemi Desktop — local-first. Пользовательские оригиналы прежде всего принадлежат
-пользователю, хранятся на устройстве и не требуют cloud для базовой работы.
+```text
+React/TypeScript → VemiApi → Tauri IPC → vemi-app → vemi-core ports
+                                                    ↓ vemi-storage
+                                        Markdown vault + SQLite index/state
+```
 
-React/TypeScript отвечает за UI: формы, карточки, navigation и interaction state.
-Tauri 2 соединяет UI с Rust local core/native. Rust отвечает за локальные операции,
-storage и OS integration. SQLite используется для metadata/index/state; оригиналы
-PDF/image/file остаются обычными локальными файлами. Большие бинарники не помещать в SQLite.
+Material — единица захвата, памяти и будущего sync. Task/Event/Note — производные
+действия, привязанные к Material, а не замена исходной сущности. См.
+[material-model.md](material-model.md) и [storage.md](storage.md).
 
-FastAPI остаётся Vemi Cloud server. PostgreSQL — только серверное хранилище;
-Desktop никогда не подключается к нему напрямую. Rust не заменяет сервер FastAPI.
-Будущий sync идёт через HTTPS API. Tauri commands — внутренний интерфейс приложения.
+Rust выполняет domain/storage/native операции; React отрисовывает UI и взаимодействие.
+Типы UI генерируются из Rust DTO; UI не импортирует domain structs. Desktop работает
+без аккаунта и интернета. SQLite не содержит бинарных оригиналов.
 
-## Material-first
+Cloud остаётся FastAPI + PostgreSQL + vemi-ai. Будущий sync/Cloud AI проходит только
+через HTTPS FastAPI, с независимым явным согласием. Desktop не подключается к PostgreSQL.
+Порты AnalysisProvider и SyncProvider не реализуют сеть в этом foundation; Noop анализ
+не является качественной моделью. UI сообщает, что cloud/sync пока не поддерживаются.
 
-Центральная сущность — **Material**: исходный текст, URL, PDF, image или file.
-Её metadata, ссылки на локальные файлы, идентичность, версии, timestamps и tombstones
-предстоит согласовать с Гришей. Это принятое направление, а не готовая схема данных.
+## Перенос M0
 
-Task/Event/Note могут появиться позже как derived или AI-extracted entities, plugins
-или features. Они не являются центральной моделью Vemi и не заменяют Material.
+Источник: `import/grisha-m0`, commit `065cee9fa0a898eef5a5d32a344386d9ba3ddf07`,
+tree `e0e10a44b20c553037f70b661f7dc8de8c6b6a4f`, Author rybin.
+Перенос идёт обычными PR от main: foundations → storage/domain → app/CLI → DTO → UI.
+Один раз принимаем имена `vemi-*`: проект начинается, это исключает смешение brain/vemi.
+Provenance исходных частей и адаптаций фиксируется в [migration.md](migration.md).
 
-## Политики данных
+RawItem становится источником Material; Candidate — analysis/derived suggestion;
+approve становится confirm memory/actions. UUIDv7, clocks, порты, test doubles,
+SQLite WAL/migrations/transactions/audit и генерация DTO сохраняют удачные идеи M0.
+Старые raw/task/event SQL схемы не выдаются за новый Material contract.
 
-У материала должна быть возможность будущей политики:
+Telegram, relay, Google Calendar/Tasks, voice, scheduler, advanced agent, production
+local LLM и semantic/vector search заморожены. PKCE, cloud auth, полный sync,
+mobile, tray, hotkey, installer/updater требуют отдельного поручения.
 
-- `local_only` — данные остаются на устройстве;
-- `sync` — пользователь разрешил синхронизацию через API;
-- `cloud_ai_allowed` — пользователь отдельно разрешил облачную AI-обработку.
-
-Названия и представление флагов можно уточнить в domain contract. Согласие на sync
-не означает согласие на cloud AI. Не отправлять данные в облако молча; local-only
-политика не обходится интеграциями, telemetry или AI-адаптерами.
-
-## AI и интеграции
-
-Контракт AI должен позволять Local AI и Cloud AI. Выбор runtime/model/package и
-измерения качества согласовываются отдельно; локальная LLM не становится обязательной
-только потому, что она упомянута в M0. Mock/inference без измерений не доказывает качество.
-В этом каркасе нет реализации AI, sync, PKCE или Tauri.
-
-Telegram, Google, relay, calendar/tasks, voice и advanced agents сохранены в import
-виде кода/планов M0, но не входят в ближайший core MVP. Их не удалять из источника.
-
-## Следующее согласование
-
-Сначала определить Material и границы storage/sync/cloud AI, затем план переноса
-reusable M0 и Rust ↔ React/Tauri contract. Cloud/native auth остаётся отдельным
-будущим направлением backend #43/#47; существующий FastAPI API audit #44 сохраняется.
-Local-first core не требует завершения cloud auth до согласования модели.
+FRONTEND-BRIEF отсутствует среди доступных refs исходного import; Material-first
+решение из поручения сохранено. Исходные документы не становятся документацией main.
