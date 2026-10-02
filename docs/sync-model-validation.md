@@ -3,7 +3,7 @@
 Scope: Proposed protocol and isolated deterministic simulator, [desktop #12](https://github.com/Zerro15/vemi-desktop/issues/12).
 Product/staging/production code and current data stores are outside the change.
 
-- Local Python 3.14.4: `python -m unittest discover -s tools/sync-simulator -v` — 43 tests pass.
+- Local Python 3.14.4: `python -m unittest discover -s tools/sync-simulator -v` — 46 tests pass.
 - Includes the 20 required scenarios, 100 deterministic seeds x5 rounds over 2–5 devices,
   loss/duplication/reorder/offline/crash, preserved competing edits and healed convergence.
 - Replay seed 8128 is tested twice for identical trace; seed is printed by CLI and by
@@ -21,6 +21,11 @@ were accepted, and control flags accepted truthy strings. Both fixed with explic
 schema/type checks and regression tests. Reviewer reran 43 tests and confirmed the
 last policy blocker resolved. No product endpoint vulnerability is inferred from these
 model defects; there are no new production endpoints.
+
+Final independent review before merge found auto-granted sync on received envelopes.
+Fixed: read-only imports default both flags false; test actors explicitly authorize
+per-Material sync. Added receipt on exact permission retry and bounded ack to issued
+device-incarnation cursors. Three dedicated regressions cover these corrections.
 
 Limits: finite schedules, in-memory atomic transitions, simulated auth tuples. This does
 not prove real disk/DB crash durability, token security, E2E encryption, schema migration

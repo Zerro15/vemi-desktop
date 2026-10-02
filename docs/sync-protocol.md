@@ -68,7 +68,9 @@ cryptography, real concurrency, complete network partitions or every possible sc
   cursor and last authenticated contact. `last_seen_at` is diagnostics, never conflict order.
 - Explicit new-device bootstrap obtains a consistent account snapshot, then changes
   after the snapshot watermark. Downloading a cloud dataset requires user opt-in;
-  received records never enable AI automatically. Existing local-only IDs are protected.
+  received records are initially read-only (sync and AI false). Per-Material consent is a
+  separate local action before ongoing sync; it refreshes a snapshot so interim changes
+  are not skipped. Existing local-only IDs are protected.
 - Lost/stolen device: revoke server credential, stop future reads/writes and queued AI;
   already downloaded bytes cannot be remotely erased by this protocol.
 - Reinstall: new device UUID/credential; restore Markdown as local data, then reconcile
@@ -99,7 +101,10 @@ work and reconcile a fresh snapshot; **never** manufacture a new base or retry I
 Pull pages are ordered, bounded (proposed <=100 events / <=2MiB), opaque owner-bound
 cursors. Cursor advancement covers scanned events, including locally paused exclusions,
 without returning excluded content. Device applies a whole page and cursor atomically;
-only then sends retryable ack. Duplicate/older pages cannot rewind the cursor. Out-of-order
+only then sends retryable ack. Server caps ack to a cursor issued to the current device
+credential incarnation. That is not proof of disk persistence: the authenticated client
+is responsible for acknowledging only after durable application. Duplicate/older pages
+cannot rewind the cursor. Out-of-order
 pages are ignored/retried, not skipped forward. Local change batches return per-item
 results; one conflict does not roll back independent Materials. V1 uses full canonical
 snapshots for changes, not arbitrary field patches. Suggested push cap: 50 changes / 2MiB.

@@ -11,6 +11,8 @@ class Scenarios(unittest.TestCase):
     def shared(self, original=None):
         mid = self.a.create("source", sync=True, original=original)
         self.s.heal()
+        self.b.set_policy(mid, True, False)  # explicit local consent, never inferred from an envelope
+        self.s.heal()
         return mid
 
     def test_01_create_receives(self):
@@ -283,6 +285,8 @@ class Scenarios(unittest.TestCase):
         self.s.step()
         self.a.edit(mid, body="later local edit")
         self.s.heal()
+        self.b.set_policy(mid, True, False)
+        self.s.heal()
         self.assertEqual(self.b.vault[mid].data["body"], "later local edit")
         self.assertEqual(self.b.vault[mid].base_revision, 2)
 
@@ -307,6 +311,9 @@ class Scenarios(unittest.TestCase):
         self.b.pull(limit=2)
         self.s.drain()
         self.a.edit(ids[-1], body="changed during snapshot")
+        self.s.heal()
+        for mid in ids:
+            self.b.set_policy(mid, True, False)
         self.s.heal()
         self.assertEqual(self.a.cloud, self.b.cloud)
         self.assertEqual(self.b.vault[ids[-1]].data["body"], "changed during snapshot")
@@ -440,11 +447,43 @@ class Scenarios(unittest.TestCase):
             self.assertFalse(self.s.server.allowed(self.a.auth, mid, 1, "sync"))
             self.assertFalse(self.s.server.allowed(self.a.auth, mid, 1, "ai"))
 
+    def test_receive_never_grants_sync_or_ai(self):
+        mid = self.a.create("shared by A", sync=True)
+        self.s.heal()
+        self.assertFalse(self.b.vault[mid].sync)
+        self.assertFalse(self.b.vault[mid].ai)
+        self.b.edit(mid, body="private local B edit")
+        self.s.heal()
+        self.assertFalse(any(t["device"] == "B" for t in self.s.transmissions))
+        self.assertEqual(self.s.server.records[("owner", mid)]["data"]["body"], "shared by A")
+
+    def test_exact_policy_retry_returns_receipt(self):
+        mid = self.a.create(sync=True)
+        q = dict(mid=mid, epoch=self.a.vault[mid].epoch, sync=True, ai=False)
+        p = Packet(0, 0, "A", "server", "policy", q, self.a.auth)
+        self.s.server.handle(p)
+        self.s.server.handle(p)
+        responses = [p.payload["result"] for p in self.s.packets]
+        self.assertEqual(len(responses), 2)
+        self.assertEqual(responses[0], responses[1])
+
+    def test_ack_rejects_unissued_cursor(self):
+        self.a.create(sync=True)
+        self.a.push()
+        self.s.drain()
+        self.s.server.handle(Packet(0, 0, "B", "server", "ack", {"cursor": 1}, self.b.auth))
+        self.assertEqual(self.s.server.acks[self.b.id], 0)
+        self.assertEqual(self.s.packets[0].payload["result"]["error"], "invalid_cursor")
+
 
 def model_run(seed):
     s = Simulation(seed, devices=2 + seed % 4)
     a = s.devices["A"]
     mid = a.create("initial", sync=True)
+    s.heal()
+    for d in s.devices.values():
+        if d is not a:
+            d.set_policy(mid, True, False)  # explicit harness actor action
     s.heal()
     for round_number in range(5):
         authored = set()

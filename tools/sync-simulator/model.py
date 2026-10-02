@@ -141,6 +141,7 @@ class Server:
         self.idempotency = {}
         self.policies = {}  # (owner, device, material) -> (epoch, sync, cloud AI)
         self.acks = {}
+        self.issued_cursors = {}  # highest read cursor issued to this credential incarnation
         self.floor = {}
         self.snapshots = {}
         self.sessions = {}
@@ -151,6 +152,8 @@ class Server:
 
     def register(self, did, owner, incarnation):
         self.devices[did] = (owner, incarnation, True)
+        self.issued_cursors[did] = 0
+        self.acks[did] = 0
         self.feed.setdefault(owner, [])
 
     def revoke(self, did):
@@ -191,6 +194,9 @@ class Server:
                 self.policies[key] = incoming
             elif incoming[0] == old[0] and incoming != old:
                 self.reply(p, {"error": "epoch_reuse"})
+                return
+            current = self.policies[key]
+            self.reply(p, {"mid": q["mid"], "epoch": current[0], "sync": current[1], "ai": current[2]})
             return
         if p.kind == "push":
             result = self.push(p.auth, q)
@@ -203,6 +209,7 @@ class Server:
                 visible = [e for e in entries if e["envelope"]["material_id"] not in q.get("exclude", [])]
                 result = dict(start=q["cursor"], entries=clone(visible),
                               cursor=q["cursor"] + len(entries))
+                self.issued_cursors[did] = max(self.issued_cursors[did], result["cursor"])
         elif p.kind == "snapshot":
             token = q.get("token")
             if token is None:
@@ -219,9 +226,11 @@ class Server:
                 result = dict(token=token, start=start, offset=start + len(page),
                               entries=clone(visible), done=start + len(page) == len(rows),
                               watermark=watermark)
+                if result["done"]:
+                    self.issued_cursors[did] = max(self.issued_cursors[did], watermark)
         elif p.kind == "ack":
             # Cannot acknowledge the future; duplicates never move backwards.
-            if type(q["cursor"]) is not int or not 0 <= q["cursor"] <= len(self.feed[owner]):
+            if type(q["cursor"]) is not int or not 0 <= q["cursor"] <= self.issued_cursors[did]:
                 self.reply(p, {"error": "invalid_cursor"})
                 return
             self.acks[did] = max(self.acks.get(did, 0), q["cursor"])
@@ -475,7 +484,7 @@ class Device:
         self.cloud[mid] = clone(e)
         if r is None:
             self.vault[mid] = Record(clone(e["data"]), base_revision=e["revision"],
-                                     dirty=False, sync=True, epoch=1)
+                                     dirty=False, sync=False, epoch=1)
             self.exposed.add(mid)
         else:
             # Keep unacknowledged work in Markdown. A conflict receipt records both branches.

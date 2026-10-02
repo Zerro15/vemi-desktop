@@ -18,7 +18,7 @@ original bytes and the separate recovery journal; responses delivered while cras
 
 ## Coverage
 
-Current suite: 43 tests, including 20 numbered scenarios and 100 seeded model runs.
+Current suite: 46 tests, including 20 numbered scenarios and 100 seeded model runs.
 
 Tests 01–20 correspond exactly to the twenty requested scenarios: create/receive,
 offline concurrent edits, delete/edit, duplicate push/pull, reorder, two ack crash points,
@@ -63,6 +63,9 @@ outer shape and model fixtures; full cross-language schema/golden vectors remain
 4. Independent review found unknown nested fields accepted by the initial model validator
    and a string `"false"` treated as a true policy flag. Strict nested/control validation and
    real-boolean authorization now reject these cases; dedicated regressions cover both.
+5. Final review found received envelopes enabled sync implicitly. Imports now default to
+   read-only; ongoing sync requires explicit local consent. Permission retries return a
+   receipt and acks cannot exceed the cursor issued to that device incarnation.
 
 These are counterexamples to naive proposed sync rules, **not claims of defects in a current
 production sync implementation** (none exists). No model-only passing result licenses deploy.
