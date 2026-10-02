@@ -15,3 +15,4 @@ local-data/
 *.key
 .DS_Store
 Thumbs.db
+bindings/types.generated.ts

@@ -31,3 +31,16 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo run --locked -p vemi-contract --example export-bindings -- --check
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'ubuntu-latest'
+        with:
+          name: generated-types
+          path: bindings/types.generated.ts
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: windows-local-cli
+          path: rust/target/debug/vemi-dev.exe
+          if-no-files-found: error

@@ -1,0 +1,19 @@
+[package]
+name = "vemi-contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vemi-core = { path = "../vemi-core" }
+vemi-app = { path = "../vemi-app" }
+serde.workspace = true
+serde_json.workspace = true
+specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+
+[dev-dependencies]
+vemi-runtime = { path = "../vemi-runtime" }
+tempfile.workspace = true
+specta-serde = "=0.0.12"
+specta-typescript = "=0.0.12"
