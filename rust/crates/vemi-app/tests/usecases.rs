@@ -53,7 +53,7 @@ fn reanalysis_preserves_user_confirmed_memory_and_actions() {
         calls: AtomicUsize::new(0),
         location: AnalysisLocation::Local,
     });
-    let (_, app) = setup(p.clone());
+    let (_dir, app) = setup(p.clone());
     let m = capture(&app);
     let metadata = Metadata {
         title: "Corrected by user".into(),
@@ -80,7 +80,7 @@ fn local_only_blocks_cloud_provider_before_call() {
         calls: AtomicUsize::new(0),
         location: AnalysisLocation::Cloud,
     });
-    let (_, app) = setup(p.clone());
+    let (_dir, app) = setup(p.clone());
     let m = capture(&app);
     assert!(matches!(
         app.reanalyze(m.id, 1),
@@ -90,7 +90,7 @@ fn local_only_blocks_cloud_provider_before_call() {
 }
 #[test]
 fn sync_permission_does_not_allow_cloud_ai() {
-    let (_, app) = setup(Arc::new(NoopAnalysis));
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
     let m = capture(&app);
     let m = app
         .set_policy(
@@ -110,7 +110,7 @@ fn sync_permission_does_not_allow_cloud_ai() {
 }
 #[test]
 fn cloud_ai_opt_in_has_no_network_implementation() {
-    let (_, app) = setup(Arc::new(NoopAnalysis));
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
     let m = capture(&app);
     let m = app
         .set_policy(
@@ -133,7 +133,7 @@ fn cloud_ai_opt_in_has_no_network_implementation() {
 }
 #[test]
 fn noop_is_honest_and_empty() {
-    let (_, app) = setup(Arc::new(NoopAnalysis));
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
     let m = capture(&app);
     let m = app.reanalyze(m.id, 1).unwrap();
     assert!(m.analysis.summary.is_empty());
@@ -146,7 +146,7 @@ fn stale_revision_does_not_start_analysis() {
         calls: AtomicUsize::new(0),
         location: AnalysisLocation::Local,
     });
-    let (_, app) = setup(p.clone());
+    let (_dir, app) = setup(p.clone());
     let m = capture(&app);
     app.update(
         m.id,
@@ -162,7 +162,7 @@ fn stale_revision_does_not_start_analysis() {
 }
 #[test]
 fn invalid_confirm_leaves_snapshot_unchanged() {
-    let (_, app) = setup(Arc::new(NoopAnalysis));
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
     let m = capture(&app);
     assert!(
         app.confirm(
@@ -182,7 +182,7 @@ fn deleted_material_cannot_trigger_analysis() {
         calls: AtomicUsize::new(0),
         location: AnalysisLocation::Local,
     });
-    let (_, app) = setup(p.clone());
+    let (_dir, app) = setup(p.clone());
     let m = capture(&app);
     app.delete(m.id, 1).unwrap();
     assert!(app.reanalyze(m.id, 2).is_err());
@@ -190,6 +190,6 @@ fn deleted_material_cannot_trigger_analysis() {
 }
 #[test]
 fn unknown_id_is_not_found() {
-    let (_, app) = setup(Arc::new(NoopAnalysis));
+    let (_dir, app) = setup(Arc::new(NoopAnalysis));
     assert!(matches!(app.get(Id::new()), Err(DomainError::NotFound)));
 }
