@@ -57,7 +57,7 @@ fn text_persists_restart_with_markdown_truth() {
 }
 #[test]
 fn metadata_search_and_quoted_sql_inputs() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let mut metadata = meta("'; DROP TABLE materials; --");
     metadata.tags = vec!["alpha".into()];
     v.capture_text(metadata, "risks".into()).unwrap();
@@ -67,7 +67,7 @@ fn metadata_search_and_quoted_sql_inputs() {
 }
 #[test]
 fn update_revision_conflict() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let m = v.capture_text(meta("Before"), "text".into()).unwrap();
     let changed = v.update_metadata(m.id, m.revision, meta("After")).unwrap();
     assert_eq!(changed.revision, 2);
@@ -248,7 +248,7 @@ fn unsafe_references_rejected() {
 }
 #[test]
 fn directories_and_oversized_files_rejected() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let original = tempfile::tempdir().unwrap();
     assert!(v.capture_file(meta("Dir"), original.path()).is_err());
     let p = original.path().join("large.bin");
@@ -260,7 +260,7 @@ fn directories_and_oversized_files_rejected() {
 }
 #[test]
 fn url_capture_never_accesses_network() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let m = v
         .capture_url(
             meta("URL"),
@@ -284,7 +284,7 @@ fn exclusive_lock_prevents_second_writer() {
 }
 #[test]
 fn deleted_material_cannot_be_mutated() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let m = v.capture_text(meta("Dead"), "source".into()).unwrap();
     v.soft_delete(m.id, 1).unwrap();
     assert!(matches!(
@@ -294,7 +294,7 @@ fn deleted_material_cannot_be_mutated() {
 }
 #[test]
 fn pagination_and_limits() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     for i in 0..3 {
         v.capture_text(meta(&format!("M{i}")), "body".into())
             .unwrap();
@@ -305,7 +305,7 @@ fn pagination_and_limits() {
 }
 #[test]
 fn identity_change_rejected() {
-    let (_, v) = vault();
+    let (_dir, v) = vault();
     let m = v.capture_text(meta("Identity"), "body".into()).unwrap();
     assert!(
         v.mutate(m.id, 1, "bad", |m| {

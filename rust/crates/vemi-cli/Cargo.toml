@@ -1,0 +1,19 @@
+[package]
+name = "vemi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "vemi-dev"
+path = "src/main.rs"
+
+[dependencies]
+vemi-core = { path = "../vemi-core" }
+vemi-runtime = { path = "../vemi-runtime" }
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true

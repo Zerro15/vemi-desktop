@@ -1,0 +1,127 @@
+//! Material use-cases. No knowledge of SQLite, files, Tauri or HTTP.
+use std::sync::Arc;
+use vemi_core::{
+    error::{DomainError, Result},
+    id::Id,
+    model::{ActionKind, Analysis, DerivedAction, Material, Memory, Metadata, Policy},
+    ports::{
+        AnalysisLocation, AnalysisProvider, Capture, Change, Clock, MaterialRepository,
+        SyncProvider, SyncReceipt,
+    },
+};
+
+pub struct App {
+    repo: Arc<dyn MaterialRepository>,
+    analysis: Arc<dyn AnalysisProvider>,
+    clock: Arc<dyn Clock>,
+}
+impl App {
+    pub fn new(
+        repo: Arc<dyn MaterialRepository>,
+        analysis: Arc<dyn AnalysisProvider>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            repo,
+            analysis,
+            clock,
+        }
+    }
+    pub fn capture(&self, input: Capture) -> Result<Material> {
+        self.repo.capture(input)
+    }
+    pub fn get(&self, id: Id) -> Result<Material> {
+        self.repo.get(id)
+    }
+    pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
+        self.repo.list(offset, limit, memory_only)
+    }
+    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>> {
+        self.repo.search(query, limit)
+    }
+    pub fn update(&self, id: Id, expected: u32, metadata: Metadata) -> Result<Material> {
+        metadata.validate()?;
+        self.repo.change(id, expected, Change::Metadata(metadata))
+    }
+    pub fn delete(&self, id: Id, expected: u32) -> Result<Material> {
+        self.repo
+            .change(id, expected, Change::Delete(self.clock.now()))
+    }
+    pub fn set_policy(&self, id: Id, expected: u32, policy: Policy) -> Result<Material> {
+        self.repo.change(id, expected, Change::Policy(policy))
+    }
+    pub fn confirm(
+        &self,
+        id: Id,
+        expected: u32,
+        text: String,
+        metadata: Metadata,
+        actions: Vec<(ActionKind, String)>,
+    ) -> Result<Material> {
+        metadata.validate()?;
+        let memory = Memory {
+            text,
+            metadata,
+            confirmed_at: self.clock.now(),
+        };
+        let actions = actions
+            .into_iter()
+            .map(|(kind, title)| DerivedAction {
+                id: Id::new(),
+                material_id: id,
+                kind,
+                title,
+            })
+            .collect();
+        self.repo
+            .change(id, expected, Change::Confirm { memory, actions })
+    }
+    pub fn reanalyze(&self, id: Id, expected: u32) -> Result<Material> {
+        let m = self.get(id)?;
+        if m.revision != expected {
+            return Err(DomainError::Conflict);
+        }
+        if m.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if self.analysis.location() == AnalysisLocation::Cloud {
+            m.policy.require_cloud_ai()?;
+        }
+        let analysis = self.analysis.analyze(&m)?;
+        self.repo.change(id, expected, Change::Analysis(analysis))
+    }
+    pub fn request_cloud_ai(&self, id: Id, expected: u32) -> Result<Material> {
+        let m = self.get(id)?;
+        if m.revision != expected {
+            return Err(DomainError::Conflict);
+        }
+        if m.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        m.policy.require_cloud_ai()?;
+        Err(DomainError::NotSupported)
+    }
+    pub fn read_original(&self, id: Id) -> Result<Vec<u8>> {
+        self.repo.read_original(id)
+    }
+}
+/// No model/no quality claims. Empty suggestions exercise the local processing boundary.
+pub struct NoopAnalysis;
+impl AnalysisProvider for NoopAnalysis {
+    fn location(&self) -> AnalysisLocation {
+        AnalysisLocation::Local
+    }
+    fn analyze(&self, _: &Material) -> Result<Analysis> {
+        Ok(Analysis {
+            provider: "noop: no model".into(),
+            ..Default::default()
+        })
+    }
+}
+pub struct NoSync;
+impl SyncProvider for NoSync {
+    fn sync(&self, m: &Material) -> Result<SyncReceipt> {
+        m.policy.require_sync()?;
+        Err(DomainError::NotSupported)
+    }
+}

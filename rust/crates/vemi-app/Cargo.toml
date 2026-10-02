@@ -1,0 +1,13 @@
+[package]
+name = "vemi-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vemi-core = { path = "../vemi-core" }
+
+[dev-dependencies]
+vemi-storage = { path = "../vemi-storage" }
+tempfile.workspace = true
