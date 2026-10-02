@@ -26,12 +26,12 @@ let running;
 let browser;
 let page;
 let childLogs = '';
-const server = createServer();
-await new Promise(r => server.listen(0, '127.0.0.1', r));
-const port = server.address().port;
-await new Promise(r => server.close(r));
-
 async function launch() {
+  // Each restart gets a fresh endpoint: an old WebView child may still be shutting down.
+  const server = createServer();
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  await new Promise(r => server.close(r));
   running = spawn(executable, [], { windowsHide: true, env: { ...process.env, VEMI_SMOKE_VAULT: vault,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1 --disable-background-networking --disable-component-update --disable-sync --no-first-run` }, stdio: ['ignore', 'pipe', 'pipe'] });
   running.stdout.on('data', chunk => { childLogs += chunk.toString(); });
@@ -52,7 +52,7 @@ async function launch() {
     evidence.externalRequests.push(url.origin);
     return route.abort('internetdisconnected');
   });
-  await page.reload();
+  // Native assets are already loading. CDP reload can hang on WebView2 virtual hosts.
   await page.getByRole('heading', { name: 'Главная', exact: true }).waitFor();
   evidence.checks.push('native_window_started');
 }
@@ -106,15 +106,19 @@ try {
   assert.equal(await page.getByLabel('Название материала').inputValue(), 'Unsaved title');
   assert.equal(await page.getByLabel('Текст памяти').inputValue(), 'Unsaved memory');
   await click('Обновить данные');
-  await page.getByLabel('Название материала').filter({ visible: true }).waitFor();
+  await page.waitForFunction(expected => document.querySelector('aside input')?.value === expected, editedTitle);
   assert.equal(await page.getByLabel('Название материала').inputValue(), editedTitle);
   evidence.checks.push('reanalysis_preserves_unsaved_drafts_explicit_reload_restores_saved_data');
   await page.screenshot({ path: join(output, 'memory.png') });
   await click('Главная');
   await page.getByLabel('Название', { exact: true }).fill(`File ${token}`);
   // A real Windows OS dialog, selected with UI Automation. No test capture-path command.
-  const dialog = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', resolve('scripts/select-fixture.ps1'), '-Fixture', original], { windowsHide: true, timeout: 45000 });
-  await click('Добавить файл'); await dialog; evidence.nativeDialog = true;
+  const dialog = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', resolve('scripts/select-fixture.ps1'), '-Fixture', original, '-NativeProcessId', String(running.pid)], { windowsHide: true, timeout: 45000 })
+    .then(() => ({ error: null }), error => ({ error }));
+  await click('Добавить файл');
+  const dialogResult = await dialog;
+  if (dialogResult.error) throw dialogResult.error;
+  evidence.nativeDialog = true;
   await page.getByRole('heading', { name: `File ${token}`, exact: true }).waitFor();
   const fileId = await materialId();
   await click('Проверить оригинал');
