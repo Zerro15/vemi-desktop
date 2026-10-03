@@ -31,7 +31,7 @@ fn io_error(_: std::io::Error) -> DomainError {
 fn sql_error(_: rusqlite::Error) -> DomainError {
     DomainError::Storage
 }
-fn forbidden(meta: &fs::Metadata) -> bool {
+pub(crate) fn forbidden(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -42,7 +42,7 @@ fn forbidden(meta: &fs::Metadata) -> bool {
         meta.file_type().is_symlink()
     }
 }
-fn reject_link(path: &Path) -> Result<()> {
+pub(crate) fn reject_link(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if forbidden(&m) => Err(DomainError::Invalid(
             "Ссылки/reparse points в vault запрещены".into(),
@@ -52,7 +52,7 @@ fn reject_link(path: &Path) -> Result<()> {
         Err(e) => Err(io_error(e)),
     }
 }
-fn managed(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn managed(root: &Path, relative: &str) -> Result<PathBuf> {
     if relative.contains(['\\', ':']) || Path::new(relative).is_absolute() {
         return Err(DomainError::Invalid("Небезопасный local reference".into()));
     }
@@ -75,20 +75,22 @@ fn directory(root: &Path, relative: &str) -> Result<PathBuf> {
     reject_link(&path)?;
     Ok(path)
 }
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     reject_link(path)?;
     let parent = path.parent().ok_or(DomainError::Storage)?;
     let mut file = NamedTempFile::new_in(parent).map_err(io_error)?;
     file.write_all(bytes).map_err(io_error)?;
     file.as_file().sync_all().map_err(io_error)?;
+    fault("write_temp")?;
     file.persist(path).map_err(|_| DomainError::Storage)?;
+    fault("write_rename")?;
     #[cfg(unix)]
     File::open(parent)
         .and_then(|d| d.sync_all())
         .map_err(io_error)?;
     Ok(())
 }
-fn document(material: &Material) -> Result<String> {
+pub(crate) fn document(material: &Material) -> Result<String> {
     material.validate()?;
     let mut header = serde_json::to_value(material).map_err(|_| DomainError::Corrupt)?;
     header
@@ -101,7 +103,7 @@ fn document(material: &Material) -> Result<String> {
         material.body
     ))
 }
-fn parse_document(text: &str) -> Result<Material> {
+pub(crate) fn parse_document(text: &str) -> Result<Material> {
     let text = text
         .strip_prefix("---vemi-json\n")
         .ok_or(DomainError::Corrupt)?;
@@ -189,7 +191,20 @@ impl Inner {
     fn refresh(&self) -> Result<()> {
         let base = managed(&self.root, "materials")?;
         let mut snapshots = vec![];
+        // A missing directory is never a tombstone. Preserve every last-known row.
+        let known: std::collections::HashMap<String, String> = {
+            let conn = self.db.lock();
+            let mut stmt = conn
+                .prepare("SELECT id,snapshot FROM materials")
+                .map_err(sql_error)?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(sql_error)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(sql_error)?
+        };
+        let mut seen = std::collections::HashSet::new();
         for entry in fs::read_dir(base).map_err(io_error)? {
+            fault("scan")?;
             let entry = entry.map_err(io_error)?;
             reject_link(&entry.path())?;
             if !entry.file_type().map_err(io_error)?.is_dir() {
@@ -201,7 +216,7 @@ impl Inner {
                 .map_err(|_| DomainError::Corrupt)?;
             let id: Id = name.parse().map_err(|_| DomainError::Corrupt)?;
             // Ignore incomplete capture directory only if it has no source document.
-            if !self.source(id)?.exists() {
+            if !self.source(id)?.try_exists().map_err(io_error)? {
                 let known: bool = self
                     .db
                     .lock()
@@ -217,6 +232,8 @@ impl Inner {
                 continue;
             }
             let mut m = self.read(id)?;
+            fault("parse")?;
+            seen.insert(id.to_string());
             let old: Option<String> = self
                 .db
                 .lock()
@@ -233,36 +250,45 @@ impl Inner {
                 if m != previous && m.revision <= previous.revision {
                     m.revision = previous.revision;
                     m.bump(Utc::now())?;
-                    self.write(&m)?;
                 }
             }
             snapshots.push(m);
         }
-        self.db.transaction(&mut || {
-            self.db
-                .lock()
-                .execute("DELETE FROM materials", [])
-                .map_err(sql_error)?;
-            self.db
-                .lock()
-                .execute("DELETE FROM material_fts", [])
-                .map_err(sql_error)?;
-            for m in &snapshots {
-                self.index(m)?;
+        if known.keys().any(|id| !seen.contains(id)) {
+            return Err(DomainError::Corrupt);
+        }
+        // No source writes until the complete scan and all parses succeeded.
+        fault("scan_apply")?;
+        for m in &snapshots {
+            if self.read(m.id)? != *m {
+                self.write(m)?;
             }
+        }
+        self.db.transaction(&mut || {
+            for m in &snapshots {
+                let current = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
+                if known.get(&m.id.to_string()) != Some(&current) {
+                    self.index(m)?;
+                }
+            }
+            fault("scan_commit")?;
             Ok(())
         })
     }
     fn save(&self, m: &Material, action: &str) -> Result<()> {
+        fault(&format!("{action}_before_source"))?;
         self.write(m)?;
+        fault(&format!("{action}_after_source"))?;
         self.db.transaction(&mut || {
+            fault("index_commit")?;
             self.index(m)?;
             self.record(&AuditEntry {
                 material_id: m.id,
                 action: action.into(),
                 at: Utc::now(),
             })
-        })
+        })?;
+        fault("after_commit")
     }
 }
 impl AuditLog for Inner {
@@ -293,6 +319,12 @@ impl Vault {
             .map_err(io_error)?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .map_err(|_| DomainError::Invalid("Vault уже открыт другим процессом".into()))?;
+        // Never recreate a missing materials directory in an existing indexed vault.
+        if root.join("index.sqlite3").exists()
+            && !root.join("materials").try_exists().map_err(io_error)?
+        {
+            return Err(DomainError::Corrupt);
+        }
         directory(&root, "materials")?;
         directory(&root, "originals")?;
         // Sidecars must not point outside the vault either.
@@ -351,10 +383,16 @@ impl Vault {
         let mut staged = NamedTempFile::new_in(dir).map_err(io_error)?;
         let count = std::io::copy(&mut Read::by_ref(&mut file).take(MAX_FILE + 1), &mut staged)
             .map_err(io_error)?;
-        if count > MAX_FILE {
+        if count > MAX_FILE || count != info.len() {
             return Err(DomainError::Invalid("Файл превышает 32 MiB".into()));
         }
         staged.as_file().sync_all().map_err(io_error)?;
+        fault("import_copy")?;
+        let digest = crate::recovery::hash_file(staged.path())?;
+        if crate::recovery::hash_file(path)? != digest {
+            return Err(DomainError::Storage);
+        }
+        fault("import_hash")?;
         let mut magic = [0u8; 8];
         let n = File::open(staged.path())
             .and_then(|mut f| f.read(&mut magic))
@@ -372,6 +410,11 @@ impl Vault {
         staged
             .persist_noclobber(target)
             .map_err(|_| DomainError::Storage)?;
+        fault("import_move")?;
+        atomic_write(
+            &managed(&inner.root, &format!("originals/{}/original.sha256", m.id))?,
+            digest.as_bytes(),
+        )?;
         m.original_ref = Some(reference);
         m.original_name = Some(
             path.file_name()
@@ -496,6 +539,13 @@ impl Vault {
         let m = inner.read(id)?;
         let reference = m.original_ref.ok_or(DomainError::MissingOriginal)?;
         let path = managed(&inner.root, &reference)?;
+        let digest_path = managed(&inner.root, &format!("originals/{id}/original.sha256"))?;
+        if digest_path.try_exists().map_err(io_error)? {
+            let expected = fs::read_to_string(digest_path).map_err(io_error)?;
+            if crate::recovery::hash_file(&path)? != expected {
+                return Err(DomainError::Corrupt);
+            }
+        }
         let mut bytes = vec![];
         File::open(path)
             .map_err(|_| DomainError::MissingOriginal)?
@@ -508,13 +558,166 @@ impl Vault {
         Ok(bytes)
     }
     pub fn reindex(&self) -> Result<()> {
-        self.inner.lock().refresh()
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        inner.db.transaction(&mut || {
+            inner
+                .db
+                .lock()
+                .execute("DELETE FROM material_fts", [])
+                .map_err(sql_error)?;
+            let snapshots: Vec<String> = {
+                let conn = inner.db.lock();
+                let mut stmt = conn
+                    .prepare("SELECT snapshot FROM materials")
+                    .map_err(sql_error)?;
+                stmt.query_map([], |r| r.get(0))
+                    .map_err(sql_error)?
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(sql_error)?
+            };
+            for s in snapshots {
+                inner.index(&serde_json::from_str(&s).map_err(|_| DomainError::Corrupt)?)?;
+            }
+            Ok(())
+        })
     }
+}
+
+// Fault hooks cannot be enabled in production builds. Per-thread avoids test races.
+#[cfg(test)]
+thread_local! { static FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
+fn fault(point: &str) -> Result<()> {
+    #[cfg(test)]
+    if FAILURE.with(|p| p.borrow().as_deref() == Some(point)) {
+        return Err(DomainError::Storage);
+    }
+    let _ = point;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn storage_recovery_fault_boundaries_restart_without_silent_loss() {
+        for action in ["capture_text", "update_metadata", "confirm", "soft_delete"] {
+            for point in [
+                format!("{action}_before_source"),
+                "write_temp".into(),
+                "write_rename".into(),
+                format!("{action}_after_source"),
+                "index_commit".into(),
+                "after_commit".into(),
+            ] {
+                let d = tempfile::tempdir().unwrap();
+                let v = Vault::open(d.path()).unwrap();
+                let base = v
+                    .capture_text(
+                        Metadata {
+                            title: "keep".into(),
+                            ..Default::default()
+                        },
+                        "original body".into(),
+                    )
+                    .unwrap();
+                let mut next = base.clone();
+                next.metadata.title = "changed".into();
+                next.bump(Utc::now()).unwrap();
+                FAILURE.with(|p| *p.borrow_mut() = Some(point.clone()));
+                let result = v.inner.lock().save(&next, action);
+                FAILURE.with(|p| *p.borrow_mut() = None);
+                assert!(result.is_err(), "{action}/{point}");
+                drop(v);
+                let reopened = Vault::open(d.path()).unwrap();
+                let actual = reopened.get(base.id).unwrap();
+                assert!(actual == base || actual == next, "{action}/{point}");
+                assert_eq!(actual.body, "original body");
+            }
+        }
+    }
+    #[test]
+    fn storage_recovery_import_faults_keep_original_and_never_publish_partial_material() {
+        for point in [
+            "import_copy",
+            "import_hash",
+            "import_move",
+            "capture_file_before_source",
+            "write_temp",
+            "write_rename",
+            "capture_file_after_source",
+            "index_commit",
+            "after_commit",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let input = tempfile::tempdir().unwrap();
+            let p = input.path().join("original.pdf");
+            fs::write(&p, b"%PDF-1.7\nfixture").unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            FAILURE.with(|f| *f.borrow_mut() = Some(point.into()));
+            assert!(
+                v.capture_file(
+                    Metadata {
+                        title: "file".into(),
+                        ..Default::default()
+                    },
+                    &p
+                )
+                .is_err()
+            );
+            FAILURE.with(|f| *f.borrow_mut() = None);
+            drop(v);
+            assert_eq!(fs::read(&p).unwrap(), b"%PDF-1.7\nfixture");
+            let v = Vault::open(d.path()).unwrap();
+            for material in v.list(0, 100, false).unwrap() {
+                assert_eq!(v.read_original(material.id).unwrap(), b"%PDF-1.7\nfixture");
+            }
+        }
+    }
+    #[test]
+    fn storage_recovery_failed_scan_never_applies_partial_index() {
+        for point in ["scan", "parse", "scan_apply", "scan_commit"] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            let m = v
+                .capture_text(
+                    Metadata {
+                        title: "keep".into(),
+                        ..Default::default()
+                    },
+                    "old body".into(),
+                )
+                .unwrap();
+            let p = v.inner.lock().source(m.id).unwrap();
+            fs::write(
+                &p,
+                fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("old body", "new body"),
+            )
+            .unwrap();
+            FAILURE.with(|f| *f.borrow_mut() = Some(point.into()));
+            assert!(v.reindex().is_err());
+            FAILURE.with(|f| *f.borrow_mut() = None);
+            let snapshot: String = v
+                .inner
+                .lock()
+                .db
+                .lock()
+                .query_row(
+                    "SELECT snapshot FROM materials WHERE id=?1",
+                    [m.id.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Material>(&snapshot).unwrap(), m);
+            drop(v);
+            assert_eq!(
+                Vault::open(d.path()).unwrap().get(m.id).unwrap().body,
+                "new body"
+            );
+        }
+    }
     #[test]
     fn failed_db_commit_recovers_from_committed_file() {
         let d = tempfile::tempdir().unwrap();

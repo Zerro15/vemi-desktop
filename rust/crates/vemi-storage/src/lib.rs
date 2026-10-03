@@ -1,5 +1,6 @@
 //! Markdown vault + rebuildable SQLite/FTS index. Adapted from Grigory's M0.
 pub mod db;
+mod recovery;
 mod vault;
 pub use vault::Vault;
 use vemi_core::{
