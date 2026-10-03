@@ -324,7 +324,16 @@ impl Vault {
         reject_link(root)?;
         let root = root.canonicalize().map_err(io_error)?;
         let lock = writer_lock(&root)?;
-        let report = crate::diagnostics::doctor(&root);
+        let mut report = crate::diagnostics::doctor(&root);
+        if report.findings.iter().any(|f| f.code == "index_busy") {
+            let existing = Db::open(&managed(&root, "index.sqlite3")?)?;
+            existing
+                .lock()
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .map_err(sql_error)?;
+            drop(existing);
+            report = crate::diagnostics::doctor(&root);
+        }
         if !report.repairable() {
             return Err(DomainError::Corrupt);
         }

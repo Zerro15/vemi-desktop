@@ -23,6 +23,7 @@ pub struct Finding {
 pub struct Report {
     pub findings: Vec<Finding>,
     pub materials: usize,
+    pub states: Vec<(String, &'static str)>,
 }
 impl Report {
     fn add(
@@ -76,7 +77,14 @@ pub(crate) fn read_source(root: &Path, id: Id) -> std::result::Result<Material, 
 
 // immutable URI prevents SQLite creating WAL/SHM or changing recovery state.
 fn read_index(path: &Path) -> rusqlite::Result<Connection> {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let raw = path.to_string_lossy();
+    let raw = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
+    let text = raw.replace('\\', "/");
+    let text = if text.as_bytes().get(1) == Some(&b':') {
+        format!("/{text}")
+    } else {
+        text
+    };
     let encoded: String = text
         .bytes()
         .map(|b| {
@@ -165,7 +173,16 @@ pub fn doctor(root: &Path) -> Report {
         let name = entry.file_name().to_string_lossy().into_owned();
         let id = match name.parse::<Id>() {
             Ok(id) if id.to_string() == name => id,
-            _ => {
+            Ok(_) => {
+                report.add(
+                    "ERROR",
+                    "uuid_alias",
+                    None,
+                    "Неоднозначное написание UUID; автоматический выбор запрещён.",
+                );
+                continue;
+            }
+            Err(_) => {
                 report.add(
                     "WARNING",
                     "unknown_file",
@@ -178,6 +195,11 @@ pub fn doctor(root: &Path) -> Report {
         let m = match read_source(&root, id) {
             Ok(m) => m,
             Err(_) => {
+                let missing = managed(&root, &format!("materials/{id}/source.md"))
+                    .is_ok_and(|p| matches!(p.try_exists(), Ok(false)));
+                report
+                    .states
+                    .push((name.clone(), if missing { "Missing" } else { "Corrupt" }));
                 report.add(
                     "ERROR",
                     "source_missing_or_corrupt",
@@ -187,6 +209,14 @@ pub fn doctor(root: &Path) -> Report {
                 continue;
             }
         };
+        report.states.push((
+            id.to_string(),
+            if m.deleted_at.is_some() {
+                "Deleted"
+            } else {
+                "Healthy"
+            },
+        ));
         if canonical.insert(id.to_string(), m.clone()).is_some() {
             report.add(
                 "ERROR",

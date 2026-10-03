@@ -134,7 +134,8 @@ fn run(args: Args) -> Result<serde_json::Value> {
 }
 fn main() {
     match run(Args::parse()) {
-        Ok(value) => println!("{value}"),
+        Ok(value) if !value.is_null() => println!("{value}"),
+        Ok(_) => {}
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);
