@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 vemi-core = { path = "../vemi-core" }
 vemi-runtime = { path = "../vemi-runtime" }
+vemi-storage = { path = "../vemi-storage" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 

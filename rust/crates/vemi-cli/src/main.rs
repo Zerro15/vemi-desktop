@@ -11,6 +11,13 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Read-only by default; --repair rebuilds only cache and preserves old DB files.
+    Doctor {
+        #[arg(long)]
+        repair: bool,
+        #[arg(long)]
+        json: bool,
+    },
     CaptureText {
         title: String,
         text: String,
@@ -58,8 +65,33 @@ fn meta(title: String) -> Metadata {
     }
 }
 fn run(args: Args) -> Result<serde_json::Value> {
+    if let Command::Doctor { repair, json } = args.command {
+        if repair {
+            vemi_storage::Vault::repair_index(&args.vault)?;
+        }
+        let report = vemi_storage::diagnostics::doctor(&args.vault);
+        if json {
+            return serde_json::to_value(report)
+                .map_err(|_| vemi_core::error::DomainError::Corrupt);
+        }
+        for f in &report.findings {
+            println!(
+                "{} [{}] {} {}",
+                f.level,
+                f.code,
+                f.material_id.as_deref().unwrap_or(""),
+                f.message
+            );
+        }
+        println!("Проверено материалов: {}", report.materials);
+        if !report.healthy() {
+            std::process::exit(2);
+        }
+        return Ok(serde_json::Value::Null);
+    }
     let app = vemi_runtime::open(args.vault)?;
     let value = match args.command {
+        Command::Doctor { .. } => unreachable!(),
         Command::CaptureText { title, text } => {
             serde_json::to_value(app.capture(Capture::Text {
                 metadata: meta(title),

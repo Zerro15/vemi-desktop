@@ -49,6 +49,23 @@ OS advisory `.vemi.lock` удерживается весь lifetime writer и а
 UI получает безопасный code + русский message, без SQL/stacktrace/absolute personal paths.
 Malformed source сохраняется на месте; не переписывается из старого SQLite snapshot.
 
+## Doctor и recovery
+
+`vemi-dev --vault <path> doctor` — READ-ONLY, с OK/WARNING/ERROR и safe code/UUID.
+`--json` выдаёт структурированный отчёт. Проверяются доступность directories, UUID/source
+parse, original refs/hash/orphans, extra/temp files, SQLite schema/integrity/snapshots/FTS.
+При непустом WAL doctor предупреждает и пропускает DB cross-check: без checkpoint нельзя
+считать immutable DB актуальной. Закройте writer и повторите проверку. Диагностика не
+создаёт Vault, lock, SQLite sidecars и не выполняет migrations.
+
+`doctor --repair` требует exclusive writer lock; при malformed/missing known source,
+original checksum error или future schema отказывается. Создаёт новый индекс отдельно,
+валидирует sources, checkpoint/close, сохраняет прежние DB/WAL/SHM в `.recovery/<uuid>/`
+и устанавливает новый cache. Не удаляет temp/orphans/unknown files и не выбирает conflict.
+При прерывании recovery все canonical файлы и архив прежнего cache остаются доступными.
+Если corrupt DB не читается, восстановить список утраченных source из неё не обещается;
+сама старая DB сохранена для ручного анализа. Repair не является canonical backup.
+
 ## Проверки
 
 `cargo test --locked -p vemi-storage storage_recovery` и integration suite
