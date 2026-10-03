@@ -184,11 +184,11 @@ fn windows_readonly_source_never_gets_destroyed_on_failed_replace() {
     let v = Vault::open(d.path()).unwrap();
     let m = v.capture_text(meta(), "keep".into()).unwrap();
     let p = d.path().join(format!("materials/{}/source.md", m.id));
-    let mut permissions = fs::metadata(&p).unwrap().permissions();
+    let original_permissions = fs::metadata(&p).unwrap().permissions();
+    let mut permissions = original_permissions.clone();
     permissions.set_readonly(true);
     fs::set_permissions(&p, permissions.clone()).unwrap();
     assert!(v.update_metadata(m.id, 1, meta()).is_err());
     assert!(fs::read_to_string(&p).unwrap().ends_with("keep"));
-    permissions.set_readonly(false);
-    fs::set_permissions(p, permissions).unwrap();
+    fs::set_permissions(p, original_permissions).unwrap();
 }

@@ -215,6 +215,9 @@ impl Inner {
                 .into_string()
                 .map_err(|_| DomainError::Corrupt)?;
             let id: Id = name.parse().map_err(|_| DomainError::Corrupt)?;
+            if name != id.to_string() || seen.contains(&name) {
+                return Err(DomainError::Corrupt);
+            }
             // Ignore incomplete capture directory only if it has no source document.
             if !self.source(id)?.try_exists().map_err(io_error)? {
                 let known: bool = self
