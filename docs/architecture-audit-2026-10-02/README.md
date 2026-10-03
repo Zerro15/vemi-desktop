@@ -1,6 +1,6 @@
 # Vemi cross-repository architecture audit (2026-10-02)
 
-Статус: audit основан на текущих `main` четырёх сервисных репозиториев и GitHub Project. ADR ниже — **предложения для согласования**, они не меняют продуктовую архитектуру автоматически. Целевые принципы Material-first/local-first/opt-in взяты из утверждённых командных инструкций.
+Статус: audit основан на текущих `main` четырёх сервисных репозиториев и GitHub Project. При аудите ADR были **предложениями для согласования**; принятие sync ADR отмечено ниже, они не меняют продуктовую архитектуру автоматически. Целевые принципы Material-first/local-first/opt-in взяты из утверждённых командных инструкций.
 
 ## Фактическая карта
 
@@ -103,7 +103,7 @@ Desktop: React / TypeScript ── Tauri 2 IPC ──> Rust core ──> Markdow
 
 ## ADR
 
-Все решения ниже — Proposed, требуют принятия владельцами Desktop/Cloud/Web/AI до соответствующей реализации:
+Статус первоначального аудита: Proposed. Позднее принят ADR-0005 и добавлены Accepted ADR-0009–0015; остальные требуют принятия до реализации:
 
 - [ADR-0001 Local-first](adr/0001-local-first.md)
 - [ADR-0002 Material model](adr/0002-material-model.md)
@@ -113,3 +113,5 @@ Desktop: React / TypeScript ── Tauri 2 IPC ──> Rust core ──> Markdow
 - [ADR-0006 Shared Web/Desktop UI/API](adr/0006-web-desktop-shared-ui-api.md)
 - [ADR-0007 Plugin/extension boundary](adr/0007-plugin-extension-boundary.md)
 - [ADR-0008 Mobile reuse](adr/0008-mobile-reuse.md)
+## Решения после аудита —2026-10-03
+По отдельному поручению приняты ADR-0005 и ADR-0009–0015 (sync defaults). Остальные ADR-0001–0004/0006–0008 остаются Proposed. См. [production defaults](../sync-production-defaults.md) и [readiness](../sync-production-readiness.md). Это не реализация sync.

@@ -1,6 +1,6 @@
-# Material transport v1 — proposed
+# Material transport v1 — accepted design
 
-Status: **Proposed**. Versioned network vocabulary independent of Rust domain structs,
+Status: **Accepted design**, 2026-10-03; executable production schemas remain #14. Versioned network vocabulary independent of Rust domain structs,
 Python ORM/Pydantic models, Markdown front matter, SQLite schema and Tauri UI DTOs.
 No production serializer or endpoint is added by this document.
 
@@ -72,3 +72,17 @@ Executable model has no imports from product crates or services. Its validator c
 outer V1 shape, IDs, hash and major version, while typed fixtures exercise canonical fields.
 It does **not** replace generated runtime validators, migrations, full schema conformance
 or cross-language golden tests. Those form the first production contract task.
+
+## Session context and evolution (accepted)
+
+[Production defaults](sync-production-defaults.md) and ADR-0012/0015 require a separate
+request/response context: history_generation, device_incarnation, account policy epoch and
+negotiated schema version. This context is not an owner_id supplied by client or canonical
+Material data. The network model covers one generation; lifecycle model checks expiry barriers.
+
+Never convert a missing previously-published ID into base_revision=0 after GC/restore. Durable
+ever-published provenance survives index rebuild; missing provenance quarantines publication.
+Account defaults apply to new captures only. Unknown canonical write fields reject; additive
+read-only operational fields can be ignored. Unsupported canonical records remain read-only
+with lossless preservation, not lossy roundtripping. Support previous major at least180 days
+after new stable release except a documented security emergency; see defaults for migration.

@@ -1,9 +1,12 @@
-# Vemi sync protocol: proposal and executable model
+# Vemi sync protocol: accepted V1 design and executable model
 
-Status: **Proposed**, 2026-10-02, [desktop #12](https://github.com/Zerro15/vemi-desktop/issues/12).
+Status: **Accepted design**, 2026-10-03, [desktop #12](https://github.com/Zerro15/vemi-desktop/issues/12).
 This is a protocol design plus an isolated simulator. No production endpoint,
 Desktop network adapter, PKCE, database migration or deployment is introduced.
-The eight audit ADRs remain Proposed; merging the audit did not accept this protocol.
+ADR-0005 and ADR-0009–0015 are Accepted; other audit ADRs remain Proposed.
+[Production defaults](sync-production-defaults.md) define normative consent, erase, retention,
+lifecycle, recovery, versioning and UX. [Readiness gates](sync-production-readiness.md) separate
+accepted design from implementation and release evidence.
 
 ## Existing boundary and model choice
 
@@ -93,12 +96,12 @@ edit or rewind an already observed head. A conflict preserves the submitted bran
 any later local edit before adopting the current cloud head on a sync-enabled device.
 
 Operational recovery journal/checkpoints must survive a disposable index rebuild.
-Proposal: `.sync-state/` durable outbox, receipts and cursor, or a separately durable
-DB with recovery log. Choosing its production storage layout remains open. The model
+Chosen layout: `.sync-state/journal.sqlite` durable outbox, receipts, cursor and recovery
+references, separate from the search index (ADR-0015). The model
 uses separate durable dictionaries. If that journal is missing, quarantine unsent
 work and reconcile a fresh snapshot; **never** manufacture a new base or retry ID.
 
-Pull pages are ordered, bounded (proposed <=100 events / <=2MiB), opaque owner-bound
+Pull pages are ordered, bounded (<=100 events / <=2MiB), opaque owner-bound
 cursors. Cursor advancement covers scanned events, including locally paused exclusions,
 without returning excluded content. Device applies a whole page and cursor atomically;
 only then sends retryable ack. Server caps ack to a cursor issued to the current device
@@ -107,21 +110,25 @@ is responsible for acknowledging only after durable application. Duplicate/older
 cannot rewind the cursor. Out-of-order
 pages are ignored/retried, not skipped forward. Local change batches return per-item
 results; one conflict does not roll back independent Materials. V1 uses full canonical
-snapshots for changes, not arbitrary field patches. Suggested push cap: 50 changes / 2MiB.
+snapshots for changes, not arbitrary field patches. Accepted push cap: 50 changes / 2MiB; individual canonical envelope <=2MiB.
 
 After retention expires a cursor, server responds `cursor_expired`: stable snapshot
 token + paged rows at watermark, then incremental feed. Snapshot pages remain stable
 while new writes occur; a page offset counts scanned rows, even excluded ones. Snapshot
 must contain tombstones and never delete local unknown/unsent records just because they
 are absent remotely. Pause/resume also requires snapshot/head refresh for skipped IDs.
-Tombstone/receipt purge and offline horizon are product decisions; simulator retains
-them and only models an expired cursor marker, not garbage collection.
+Tombstones last at least 90 days, Trash content 30 days; purge fences old write generations
+and forces snapshot reconciliation. See ADR-0012/0015 and the defaults. The network simulator
+retains history; the complementary lifecycle model exercises logical expiry/GC barriers.
+Neither models real PostgreSQL compaction or disk durability.
 
 ## Permission transitions
 
 Policies are per Material **on the authorizing device**. Receiving an envelope does not
 grant new permissions. Account-wide stop-sharing and cloud erase are separate operations.
-This per-device choice is Proposed and needs Bogdan's acceptance before production.
+This is Accepted (ADR-0009), subordinate to account gates and device capabilities.
+Per-device pause does not stop another consenting device. Account-wide stop is a separate
+epoch-fenced operation. Local-only overrides BOTH grants; AI-only is explicitly not local-only.
 
 | Transition | Local queue / files / AI | Cloud and another device |
 |---|---|---|
@@ -138,10 +145,11 @@ grant; changing an epoch freezes/discards old unsent payloads, never silently re
 Minimal denial/device-revocation/cloud-delete controls are not content sync and remain
 available when sync is disabled. Never disclose even an ID for a never-shared private item.
 
-“Delete from cloud” needs a separate explicit UX and server deletion workflow, including
-other devices, retention/backups, restore and pending uploads. It is **not implemented**
-by toggling sync or by the simulator. Ordinary sync tombstones are logical deletion and
-preserve originals; physical erase is not a cached-file eviction.
+“Delete from cloud” is a separate confirmed account-wide ID fence (ADR-0010): hide content
+immediately, purge active copies within 24h, expire backups within 31 days. No erase grace/undo;
+ordinary Delete uses 30-day Trash. Preserve peer local sources, invalidate old jobs/snapshots
+and do not automatically republish absent IDs. Erase is not implemented by toggling sync.
+Logical tombstones retain no user payload after Trash retention and last at least 90 days.
 
 ## Originals
 
@@ -151,7 +159,7 @@ availability `missing/pending` in operational state. File session binds owner, d
 material, permission epoch, descriptor and expiry. Server validates current reference
 and permission at init **and commit**. Commit is atomic only after size/hash verification.
 
-V1 proposed limit is 32MiB (current Desktop bound). Use an idempotent whole-object PUT
+V1 accepted limit is 32MiB (current Desktop bound). Use an idempotent whole-object PUT
 with a reusable session; retry restarts bytes. This provides session resume, not byte-offset
 resume. Interrupted/wrong hash uploads never become committed files. Chunking/multipart is
 deferred until a measured larger-file need; larger originals are explicit unsupported errors.
@@ -165,7 +173,7 @@ directory implies a tombstone. A tombstone or revoked permission invalidates pen
 Active canonical originals must be durably stored in production; calling them a cache does
 not license their destruction. The simulator models loss to test repair, not storage SLA.
 
-## Proposed FastAPI boundary (no endpoints implemented)
+## Accepted FastAPI boundary design (no endpoints implemented)
 
 All routes below require TLS, authenticated owner, registered active device credential;
 device registration/revocation require the account capability. Owner is never a body field.
@@ -209,3 +217,23 @@ bandwidth and temporary-disk quota: 1,000 x32MiB is 31.25GiB regardless of tiny 
 Use bounded concurrency and per-owner quotas; object transfer stays outside change pages.
 The simulator copies snapshots in memory and retains history/conflicts; it is intentionally
 O(N+C+pending bytes), unsuitable as production performance evidence. See its [README](../tools/sync-simulator/README.md).
+
+## Mandatory session/generation boundary
+
+Network model transitions operate inside one valid authenticated history generation. Production
+#14 adds request context `history_generation`, `device_incarnation`, account policy epoch and
+negotiated canonical version; they are not canonical Material body fields. Every response,
+page, receipt and file/AI operation binds that context. Reject old context before receipt or
+base=0 lookup. Registration/login is not a completed snapshot/write lease.
+
+GC/restore rotates generation, invalidates snapshots/sessions/jobs and requires durable fresh
+bootstrap; local previously-published IDs missing remotely become recovery, never inferred
+creates. Read-only imported copies do not follow later cloud changes unless user explicitly
+subscribes. Delayed pull/snapshot response after local opt-out is not applied/acked.
+
+Permission-denied retry can return a body-free terminal outcome/revision for its existing
+immutable change ID; conflict content requires renewed permission and head refresh. Device
+revocation denies receipt queries too. Receipt outcome stays stable; its content projection
+may be redacted by privacy policy. New account/material destructive controls and snapshot
+handshake must be specified/validated in #14 and implemented by #50/#51, not inferred from
+current CRUD. Numeric retention, Trash, failure UX and version support are in defaults.

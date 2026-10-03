@@ -18,7 +18,7 @@ original bytes and the separate recovery journal; responses delivered while cras
 
 ## Coverage
 
-Current suite: 46 tests, including 20 numbered scenarios and 100 seeded model runs.
+Current suite: 65 tests, including 20 numbered scenarios and 100 seeded model runs.
 
 Tests 01–20 correspond exactly to the twenty requested scenarios: create/receive,
 offline concurrent edits, delete/edit, duplicate push/pull, reorder, two ack crash points,
@@ -72,3 +72,16 @@ production sync implementation** (none exists). No model-only passing result lic
 
 See [protocol](../../docs/sync-protocol.md), [transport](../../docs/material-transport-v1.md),
 [conflicts](../../docs/conflict-matrix.md), [privacy](../../docs/sync-security.md).
+
+## Accepted lifecycle policies (2026-10-03)
+
+`lifecycle.py` / `test_lifecycle.py` extend validation with a deterministic logical-day
+model for generation fencing, device leases, bounded recovery state, expiry/erase and
+restore barriers. It complements the network/CAS simulator; it is not a production GC
+implementation or an integrated disk/network proof. Synthetic authenticated snapshot
+completion is an assumption, as are independent recovery-ledger availability and atomicity.
+No replica dataset, wall clock, filesystem vault, backup or real auth is used.
+
+Regressions cover delayed pull/snapshot after local opt-out and content-free retry outcome
+after permission denial. Size fixtures cover zero bytes,32MiB and32MiB+1 without allocation.
+See [defaults](../../docs/sync-production-defaults.md) and [readiness](../../docs/sync-production-readiness.md).

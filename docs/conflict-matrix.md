@@ -1,4 +1,4 @@
-# Sync conflict matrix — proposed V1
+# Sync conflict matrix — accepted V1
 
 All detection uses `base_revision != current revision`, never client timestamps.
 First accepted CAS supplies an ordered shared head; it does not declare the other user's
@@ -25,7 +25,7 @@ published. Their backup/retention is part of production conflict UX.
 Conflict resolution creates a **new** change ID with latest head as base after explicit
 user choice. Retry old change ID cannot resolve a conflict. V1 does not auto-restore a
 tombstoned ID; recovery as a new Material keeps provenance. Restore-in-place requires a
-future reviewed operation. Whole-Material CAS is conservative: false conflicts are
+future reviewed operation; V1 Trash lasts 30 days and restores a new UUID with grants OFF. Whole-Material CAS is conservative: false conflicts are
 acceptable while silent overwrite is not.
 
 Convergence means active consenting replicas eventually agree on the committed server
@@ -33,3 +33,5 @@ head after network heals and queued work reaches accepted/conflict terminal outc
 Local recovery candidates remain visible until resolution; it does not mean deleting
 unresolved candidates to make all local files byte-identical. Paused/local-only Materials
 are intentionally outside this convergence condition.
+
+Accepted UX/retention: [defaults](sync-production-defaults.md), ADR-0013. Unresolved candidates are bounded by 10k/1GiB backpressure, never age-evicted; resolved candidates persist30d. Disjoint fields/tags still conflict in V1. Pause is device-local; other consenting devices continue.

@@ -281,11 +281,19 @@ class Server:
         except (TypeError, ValueError, KeyError, AttributeError):
             return {"error": "invalid_contract"}
         e = q["envelope"]
-        # Retry receipts are readable after revoke; no content write/AI is repeated.
+        # After a Material grant is withdrawn, outcome lookup must not disclose
+        # envelope/conflict content. Device revoke is rejected by handle() earlier.
         key = (auth[0], auth[1], q["change_id"])
         if key in self.idempotency:
             previous_hash, response = self.idempotency[key]
-            return clone(response) if previous_hash == fingerprint else {"error": "key_reuse"}
+            if previous_hash != fingerprint:
+                return {"error": "key_reuse"}
+            if not self.allowed(auth, mid, q["epoch"], "sync"):
+                head = response.get("envelope") or response.get("current")
+                return dict(receipt_only=True, change_id=q["change_id"],
+                            outcome=response.get("error", "accepted"),
+                            revision=head["revision"] if head else 0)
+            return clone(response)
         if (q["schema_version"] != 1 or not valid_envelope(e)
                 or e["device_id"] != auth[1] or e["revision"] != q["base_revision"] + 1
                 or e["storage_permissions"]["epoch"] != q["epoch"]
@@ -495,12 +503,31 @@ class Device:
 
     def receive(self, p):
         q, result, kind = p.payload["request"], p.payload["result"], p.payload["kind"]
+        if kind in {"pull", "snapshot"} and not self.accept_bootstrap:
+            # Consent can be withdrawn after issuing a read but before its response.
+            # Do not populate a vault or advance its cursor after that local decision.
+            return
         if kind == "push":
             cid = q["change_id"]
             if cid not in self.outbox:
                 return
             mid = q["envelope"]["material_id"]
             r = self.vault[mid]
+            if result.get("receipt_only"):
+                # Keep outcome durable without applying content after a denied grant.
+                del self.outbox[cid]
+                if result["outcome"] == "accepted":
+                    r.base_revision = max(r.base_revision, result["revision"])
+                    if r.data == q["envelope"]["data"]:
+                        r.dirty = False
+                    if r.sync and r.dirty:
+                        self.queue(mid)
+                else:
+                    self.preserve(cid, q["envelope"], None, "paused_conflict")
+                if r.sync:
+                    self.bootstrap = {"offset": 0}
+                self.rebuild_index()
+                return
             error = result.get("error")
             if error in {"conflict", "tombstoned"}:
                 self.preserve(cid, q["envelope"], result["current"], error)

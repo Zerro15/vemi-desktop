@@ -1,4 +1,4 @@
-# Sync security and privacy — proposed
+# Sync security and privacy — accepted design
 
 The executable simulator models authenticated identities as tuples, not tokens or real
 cryptography. No network, production data, PKCE, Caddy or database access is performed.
@@ -39,9 +39,9 @@ are monotonic; old grants and queued content cannot undo an acknowledged deny. A
 device possessing a valid credential requires account-level device revocation; a local
 UI toggle on another device cannot guarantee the stolen copy is erased.
 
-Per-device permission scope is a deliberate proposed choice, not assumed agreement:
+Per-device Material permission scope is Accepted, subordinate to account gates and device capabilities:
 another device with its own consent may continue syncing/AI. Global stop-sharing, all-device
-AI withdrawal, physical cloud erase and backup retention require explicit product decisions
+AI withdrawal, physical cloud erase and backup retention use the accepted defaults/ADR-0009–0015
 and separate authenticated controls. A pause never silently deletes cloud or peer data.
 
 ## Future implementation requirements
@@ -59,13 +59,20 @@ and separate authenticated controls. A pause never silently deletes cloud or pee
   remote head. Crash tests for real filesystem/DB transactions are still required.
 - Server retention/quotas cannot silently discard unacknowledged changes, conflict recovery
   candidates or tombstones. If a device is beyond retention, explicit snapshot recovery is
-  mandatory. Garbage collection needs a minimum-device-cursor/expiry policy and acceptance.
+  mandatory. Garbage collection uses90-day tombstone/lease and account history-generation fencing (ADR-0012).
 
-## Decisions requiring acceptance before production
+## Accepted policy and remaining implementation evidence
 
-Per-device vs global sharing/AI consent; pause wording and cloud-copy retention; explicit
-cloud erase/restore/backup policy; tombstone/receipt retention and offline horizon; 32MiB
-whole-object upload bound; conflict UX/recovery retention; canonical hash golden vectors
-and final transport schema; durable local journal layout; encryption/key management scope.
-The simulator proves only its modeled transitions under stated assumptions; production
-security requires adversarial API tests and durable-store fault injection.
+[Production defaults](sync-production-defaults.md) decide consent, erase, backup/Trash retention,
+lease/GC fencing,32MiB files, conflict recovery, journal layout and version policy. Local-only
+means both sync and AI prohibited; an explicitly AI-only item is not labelled local-only.
+Already exposed opaque IDs can be used by a body-free deny control without revealing new content.
+
+Destructive controls require recent account reauthentication; a sync bearer alone cannot erase
+all cloud data/manage devices. Server restore must recover an external erase/revoke ledger and
+rotate history generation before serving. Missing ledger fails closed. Metadata tombstones
+and receipts must not retain erased bodies, including cached snapshot/conflict responses.
+
+[Readiness checklist](sync-production-readiness.md) requires cross-language validators, real
+DB/disk crash tests, adversarial ownership/session/file checks, at-rest encryption and backup
+restore evidence. The simulator does not prove those properties or implement production sync.

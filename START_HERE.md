@@ -29,7 +29,7 @@ Web живёт в vemi-frontend и обращается к FastAPI. Backend — 
 ## Что пока не работает
 
 В main нет production sync, cloud AI, входа в cloud аккаунт, установщика, автообновления,
-mobile-приложения и сетевых integrations. Sync protocol/simulator находится в открытой
+mobile-приложения и сетевых integrations. Принятый sync design/simulator описан в
 [PR #17](https://github.com/Zerro15/vemi-desktop/pull/17); его наличие не означает,
 что синхронизация реализована.
 
@@ -123,8 +123,8 @@ cargo run --locked -p vemi-contract --example export-bindings -- --check
 ## Ближайшие задачи
 
 - [Desktop #11](https://github.com/Zerro15/vemi-desktop/issues/11) — не терять индексный snapshot при пропаже папки Material.
-- [Desktop #12](https://github.com/Zerro15/vemi-desktop/issues/12) / [PR #17](https://github.com/Zerro15/vemi-desktop/pull/17) — предложенный sync protocol и simulator на проверке.
-- [Desktop #14](https://github.com/Zerro15/vemi-desktop/issues/14), [#15](https://github.com/Zerro15/vemi-desktop/issues/15), [#16](https://github.com/Zerro15/vemi-desktop/issues/16) — будущая синхронизация и UX; они зависят от принятия протокола и отдельного поручения.
+- [Desktop #12](https://github.com/Zerro15/vemi-desktop/issues/12) / [PR #17](https://github.com/Zerro15/vemi-desktop/pull/17) — принятый sync design и simulator; [defaults](docs/sync-production-defaults.md).
+- [Desktop #14](https://github.com/Zerro15/vemi-desktop/issues/14), [#15](https://github.com/Zerro15/vemi-desktop/issues/15), [#16](https://github.com/Zerro15/vemi-desktop/issues/16) — будущая синхронизация и UX; решения приняты, реализация требует выполнения зависимостей и отдельного поручения.
 - Полный порядок задач — [Vemi Roadmap](https://github.com/users/Zerro15/projects/3).
 
 ## Термины и дальше
