@@ -62,7 +62,9 @@ cryptography, real concurrency, complete network partitions or every possible sc
 
 ## Devices and identity
 
-- Device UUID is generated on first installation, separate from account/user UUID.
+- Server allocates a fresh device UUID on account-authenticated registration, separate from
+  account/user UUID and the local installation identifier. Clients cannot request reuse of
+  a historical device UUID after registry retention.
   Simulator uses seed-derived UUIDs solely for replay; production must use fresh IDs.
 - Registration requires a future account-authenticated capability. Issue #43 owns the
   native auth contract; this design does not implement PKCE. Bearer credential binds
@@ -182,7 +184,7 @@ Common errors: 401 invalid/expired auth, 403 revoked/permission, 404 unknown own
 
 | Endpoint | Request -> response | Idempotency / concurrency / pagination |
 |---|---|---|
-| POST /devices | device UUID, installation public attributes -> bound device credential descriptor | Account-auth; stable registration request ID; reject duplicate UUID or explicitly rotate incarnation; no PKCE implementation |
+| POST /devices | local installation attributes + registration request ID -> fresh server-allocated device UUID and bound credential descriptor | Account-auth; idempotent registration within its window; reinstallation never accepts a requested historical device UUID; no PKCE implementation |
 | DELETE /devices/{id} | revoke -> receipt | Account-auth, idempotent; future access/queued jobs denied; no remote erase |
 | PUT /sync/permissions/{id} | epoch, syncAllowed, cloudAiAllowed -> epoch receipt | Device-bound grant; monotonic epoch, same-epoch mismatch 409; no body/title/files |
 | POST /sync/changes | V1 changes[] -> per-change accepted revision/seq or conflict + current | Atomic head/feed/receipt per item; exact base CAS; stable change ID; same ID/different bytes 409 |

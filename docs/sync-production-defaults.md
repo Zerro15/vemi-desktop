@@ -137,6 +137,9 @@ actionable quota errors; настройки обслуживания могут 
 - Revoked: немедленный запрет reads/writes/AI; bootstrap требует новой регистрации после login.
 Неделя offline обычно догоняется по feed; месяц — snapshot при expired cursor; полгода/годы —
 stale, новый session incarnation и snapshot. Никакого бессрочного удержания журнала из-за ноутбука.
+Device UUID выделяет сервер при account-authenticated registration; local installation UUID
+отдельный. После удаления revoked metadata нельзя попросить повторно выдать старый device ID.
+Новый credential/incarnation не наследует старые grants без подтверждения.
 
 Tombstone GC выполняется account transaction: возраст ≥90 дней; каждый non-revoked device
 либо durable ack >= delete sequence, либо его write session fenced как stale (включая
