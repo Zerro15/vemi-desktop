@@ -14,7 +14,7 @@
 ## В работе / ближайшее
 
 - [#11](https://github.com/Zerro15/vemi-desktop/issues/11) — восстановление индекса при пропавшем каталоге.
-- [#12](https://github.com/Zerro15/vemi-desktop/issues/12) и [PR #17](https://github.com/Zerro15/vemi-desktop/pull/17) — sync protocol/simulator на review; это пока только предложение.
+- [#12](https://github.com/Zerro15/vemi-desktop/issues/12) и [PR #17](https://github.com/Zerro15/vemi-desktop/pull/17) — принятый sync design и simulator; [defaults](docs/sync-production-defaults.md), [readiness gates](docs/sync-production-readiness.md).
 - [#14](https://github.com/Zerro15/vemi-desktop/issues/14), [#15](https://github.com/Zerro15/vemi-desktop/issues/15), [#16](https://github.com/Zerro15/vemi-desktop/issues/16) — отложенные зависимости production sync.
 
 ## Известные ограничения
@@ -24,9 +24,9 @@ Reindex синхронно сканирует локальный Vault. Markdown
 ## Последние существенные изменения
 
 - 2026-10-02: принята Material-first local-first foundation #1–#4.
-- 2026-10-02: добавлен architecture audit; ADR остаются Proposed.
-- 2026-10-03: PR #17 с simulator остаётся открытым на проверке, в main не входит.
+- 2026-10-02: добавлен architecture audit; его исходный статус был Proposed.
+- 2026-10-03: приняты ADR-0005 и ADR-0009–0015; 65 simulator tests. Остальные audit ADR остаются Proposed.
 
 ## Следующий этап
 
-Исправить подтверждённую проблему восстановления #11. Production sync начинать только после принятия протокола, его зависимостей и отдельного поручения.
+Исправить подтверждённую проблему восстановления #11. Первый sync implementation шаг — schema/fixtures часть #14 по принятому контракту, только по отдельному поручению; adapter acceptance зависит от #44. Real vault integration требует исправления #11.

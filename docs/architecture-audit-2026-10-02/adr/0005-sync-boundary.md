@@ -1,6 +1,6 @@
 # ADR-0005: Explicit versioned sync protocol
 
-- Status: Proposed; implementation is not authorized by this ADR
+- Status: **Accepted** 2026-10-03; implementation is not authorized by this ADR
 - Date: 2026-10-02
 - Scope: Desktop ↔ FastAPI Cloud
 
@@ -20,3 +20,5 @@ Protocol must define client/server version negotiation, operation IDs, retry saf
 
 ## Нельзя случайно нарушать
 Consent is checked at send time; tombstones are durable until peers acknowledge or retention permits purge; retries are idempotent; rejected/unknown contract versions fail visibly rather than silently discarding data.
+## Принятие и уточнение V1
+[Production defaults](../../sync-production-defaults.md) и ADR-0009–0015 принимают CAS/feed/snapshot, consent, erase, lifecycle, retention и conflict policy. Остальные ADR-0001–0004/0006–0008 остаются Proposed. Runtime validators/adapters/golden vectors реализуются по #14; существующий simulator не является production code.

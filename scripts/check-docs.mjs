@@ -1,6 +1,10 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-for (const dir of ['.', 'docs']) {
+function docDirs(dir) {
+  return [dir, ...readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory()).flatMap(entry => docDirs(join(dir, entry.name)))];
+}
+for (const dir of ['.', ...docDirs('docs'), 'tools/sync-simulator']) {
   for (const name of readdirSync(dir).filter(n => n.endsWith('.md'))) {
     const path = join(dir, name);
     const text = readFileSync(path, 'utf8');
