@@ -15,9 +15,23 @@ pub struct Db {
 }
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        if path.exists()
+            && std::fs::metadata(path)
+                .map_err(|_| DomainError::Storage)?
+                .len()
+                == 0
+        {
+            return Err(DomainError::Corrupt);
+        }
         let mut conn = Connection::open(path).map_err(|_| DomainError::Corrupt)?;
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| DomainError::Corrupt)?;
+        if version > 1 {
+            return Err(DomainError::Corrupt);
+        }
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
         )
         .map_err(|_| DomainError::Corrupt)?;
         Migrations::new(vec![M::up(include_str!(
@@ -31,6 +45,13 @@ impl Db {
         if check != "ok" {
             return Err(DomainError::Corrupt);
         }
+        conn.prepare("SELECT snapshot FROM materials LIMIT 0")
+            .map_err(|_| DomainError::Corrupt)?;
+        conn.execute(
+            "INSERT INTO material_fts(material_fts) VALUES ('integrity-check')",
+            [],
+        )
+        .map_err(|_| DomainError::Corrupt)?;
         Ok(Self {
             conn: Arc::new(ReentrantMutex::new(conn)),
         })

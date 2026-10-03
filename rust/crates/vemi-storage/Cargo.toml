@@ -14,6 +14,7 @@ rusqlite_migration = "2.6"
 parking_lot = "0.12"
 tempfile.workspace = true
 fs2 = "0.4"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true

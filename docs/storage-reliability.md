@@ -1,0 +1,58 @@
+# Storage reliability: фактические гарантии
+
+## Канонические данные
+
+`materials/<uuid>/source.md` содержит весь Material: body, metadata (tags/category/project),
+confirmed memory и её metadata/time, analysis (entities/relations/suggestions), confirmed
+derived actions, policies, timestamps, revision, tombstone и placeholder sync state/etag.
+JSON front matter ограничен вместе с body 4 MiB; Material validation выполняется до записи.
+Бинарные данные находятся в `originals/<uuid>/source.<ext>`. Новые imports сохраняют
+`original.sha256`; legacy originals без hash проверяются только на наличие/размер.
+
+SQLite `materials.snapshot` — non-canonical копия для list/search и last-known recovery.
+FTS — rebuildable copy текста/confirmed memory/metadata. `audit_log` — operational история,
+`settings` — пока не используется приложением. При полном удалении SQLite текущие
+канонические Materials, revisions, tombstones, memory/actions/analysis/policies восстанавливаются.
+Audit history и last-known копия исчезнувшего source не восстанавливаются. Нет production
+sync queues; будущий durable journal нельзя хранить только в rebuildable index.
+
+## Safe reconcile и #11
+
+Сначала scan/parse всех sources и сравнение с известными UUID, затем revision reconciliation,
+затем транзакционное обновление изменившихся snapshots/FTS. Пропавший каталог/source,
+permission/IO failure, malformed Markdown и missing original останавливают scan. Старые rows
+сохраняются; файловое отсутствие не является удалением. Единственное подтверждённое удаление —
+canonical `deletedAt`. Reindex заново строит FTS после успешного reconcile. Неизвестные файлы
+и incomplete capture directories сохраняются. Автоматический destructive repair отсутствует.
+
+## Durability
+
+Source: temp в том же каталоге → write → file `sync_all` → atomic replace;
+Unix дополнительно sync parent directory. SQLite WAL с `synchronous=FULL`, snapshot/FTS/audit
+в одной transaction после source. Сбой до replace оставляет старый source; после replace
+новый source восстанавливает index при следующем успешном scan. Ошибка после commit может
+означать, что операция уже выполнена: читать актуальный Material перед retry.
+
+Original import: bounded copy → сверка размера/hash с выбранным source → file sync →
+persist без overwrite → hash sidecar → source → SQLite. Пользовательский input не удаляется.
+Сбой может оставить orphan original или temp, но не успешный Material с partial original.
+
+OS/power crash: best effort, зависит от filesystem/hardware/fsync semantics. На Windows
+directory sync отсутствует; безусловной гарантии power-loss нет. Concurrent external OS editor
+не участвует в lock; hostile local process/TOCTOU не покрывается isolation guarantee.
+
+## Concurrency и ошибки
+
+OS advisory `.vemi.lock` удерживается весь lifetime writer и автоматически освобождается
+при завершении процесса. Второй Desktop/CLI writer отвергается. Один instance сериализует
+операции mutex; CAS отвергает stale revision. Read-only diagnostics будут отдельным путём.
+UI получает безопасный code + русский message, без SQL/stacktrace/absolute personal paths.
+Malformed source сохраняется на месте; не переписывается из старого SQLite snapshot.
+
+## Проверки
+
+`cargo test --locked -p vemi-storage storage_recovery` и integration suite
+`cargo test --locked -p vemi-storage --test storage_recovery`. Fault hooks compiled только
+в unit tests: source write/temp/rename/commit, import copy/hash/move, scan/parse/apply/commit.
+Это interruption/error simulation + reopen, не аппаратный power-cut test. Windows CI реально
+проверяет readonly replacement, sharing lock и junction; Linux — symlink behavior.
