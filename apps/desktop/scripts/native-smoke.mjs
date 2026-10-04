@@ -96,6 +96,7 @@ try {
   await page.getByLabel('Текст', { exact: true }).fill('Persistent capture draft');
   await stop(); evidence.restarts++; await launch();
   assert.equal(await page.getByLabel('Текст', { exact: true }).inputValue(), 'Persistent capture draft');
+  await page.getByLabel('Текст', { exact: true }).focus();
   await page.keyboard.press('Control+k');
   await page.getByLabel('Поиск по тексту, названию и тегам').fill(token);
   await page.locator(`button[data-material-id="${id}"]`).click();

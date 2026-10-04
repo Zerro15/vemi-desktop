@@ -52,7 +52,7 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => { const counter = generation; const timer = setTimeout(() => void refresh(), view === 'Поиск' ? 200 : 0); return () => { clearTimeout(timer); counter.current++; }; }, [refresh, view]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
       if (e.key === 'Escape') { opening.current++; setSelected(null); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
