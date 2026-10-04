@@ -721,11 +721,16 @@ mod tests {
                 next.metadata.title = "changed".into();
                 next.bump(Utc::now()).unwrap();
                 FAILURE.with(|p| *p.borrow_mut() = Some(point.clone()));
-                let result = v.inner.lock().save(&next, action);
+                let result = {
+                    let inner = v.inner.lock();
+                    inner.save(&next, action)
+                };
                 FAILURE.with(|p| *p.borrow_mut() = None);
                 assert!(result.is_err(), "{action}/{point}");
                 drop(v);
-                let reopened = Vault::open(d.path()).unwrap();
+                let reopened = Vault::open(d.path()).unwrap_or_else(|error| {
+                    panic!("reopen failed after {action}/{point}: {error:?}")
+                });
                 let actual = reopened.get(base.id).unwrap();
                 assert!(actual == base || actual == next, "{action}/{point}");
                 assert_eq!(actual.body, "original body");
