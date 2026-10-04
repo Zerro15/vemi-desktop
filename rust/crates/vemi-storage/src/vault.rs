@@ -695,8 +695,12 @@ fn fault(point: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Keep the process-crash lifecycle test separate from repeated fault-boundary lock cycles.
+    static STORAGE_PROCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn storage_recovery_fault_boundaries_restart_without_silent_loss() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for action in ["capture_text", "update_metadata", "confirm", "soft_delete"] {
             for point in [
                 format!("{action}_before_source"),
@@ -757,6 +761,7 @@ mod tests {
     }
     #[test]
     fn storage_recovery_real_process_termination_at_create_boundaries() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for (point, committed) in [
             ("capture_text_before_source", false),
             ("write_temp", false),
