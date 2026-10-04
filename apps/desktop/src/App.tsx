@@ -108,7 +108,7 @@ export function App({ api }: { api: VemiApi }) {
       {view === 'Главная' && <>
         {!welcome.seen && <section className="welcome"><h2>Место для того, что важно</h2><p>Добавляйте текст, ссылки и файлы. Разбирайте входящие и находите нужное позже. Данные хранятся локально — аккаунт не нужен.</p><button onClick={() => setWelcome({ seen: true })}>Понятно, начнём</button></section>}
         <section className="capture"><h2>Что вы хотите запомнить?</h2><form onSubmit={capture}>
-          <label>Текст<textarea disabled={busy} required={!draft.url.trim()} maxLength={1024 * 1024} placeholder="Мысль, заметка, фрагмент статьи…" value={draft.body} onChange={e => setDraft({ ...draft, body: e.target.value })} /></label>
+          <label>Текст<textarea aria-label="Текст" disabled={busy} required={!draft.url.trim()} maxLength={1024 * 1024} placeholder="Мысль, заметка, фрагмент статьи…" value={draft.body} onChange={e => setDraft({ ...draft, body: e.target.value })} /></label>
           <label>Ссылка (необязательно)<input disabled={busy} type="url" maxLength={4096} value={draft.url} onChange={e => setDraft({ ...draft, url: e.target.value })} placeholder="https://…" /></label>
           <label>Название (необязательно)<input disabled={busy} maxLength={200} placeholder="Или оставьте автоматическое" value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} /></label>
           <div className="actions"><button className="primary" disabled={busy || (!draft.body.trim() && !draft.url.trim())}>{busy ? 'Сохраняем…' : 'Сохранить локально'}</button><button type="button" disabled={busy} onClick={() => void operate(() => api.captureFile({ metadata: metadata(draft.title.trim() || 'Локальный файл') }))}>Добавить файл</button></div>

@@ -54,7 +54,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       <button disabled={!draft.title.trim()} onClick={() => void save()}>Сохранить описание</button>
       <h3>{m.confirmed ? 'Сохранено в памяти' : 'Что сохранить в памяти?'}</h3>
       <p className="hint">Вы решаете, что запомнить. Текст и теги можно уточнить перед подтверждением.</p>
-      <label>Текст памяти<textarea maxLength={1024 * 1024} value={draft.memory} onChange={e => setDraft({ ...draft, memory: e.target.value })} /></label>
+      <label>Текст памяти<textarea aria-label="Текст памяти" maxLength={1024 * 1024} value={draft.memory} onChange={e => setDraft({ ...draft, memory: e.target.value })} /></label>
       {m.actions.map(a => <p key={a.id}>{ { task: 'Задача', event: 'Событие', note: 'Заметка' }[a.kind] }: {a.title}</p>)}
       <details><summary>Добавить задачу, событие или заметку</summary><label>Тип действия<select value={draft.actionKind} onChange={e => setDraft({ ...draft, actionKind: e.target.value as ActionInput['kind'] })}><option value="task">Задача</option><option value="event">Событие</option><option value="note">Заметка</option></select></label><label>Название действия (необязательно)<input maxLength={200} value={draft.actionTitle} onChange={e => setDraft({ ...draft, actionTitle: e.target.value })} /></label></details>
       <button className="primary" disabled={!draft.title.trim()} onClick={() => void save(true)}>{m.confirmed ? 'Обновить память' : 'Подтвердить в памяти'}</button>
