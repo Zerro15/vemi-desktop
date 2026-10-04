@@ -1,0 +1,42 @@
+use crate::vault::{atomic_write, managed};
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Read, path::Path};
+use vemi_core::error::{DomainError, Result};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultFormat {
+    pub format_version: u32,
+    pub material_format_version: u32,
+}
+pub(crate) fn check(root: &Path) -> Result<Option<VaultFormat>> {
+    let path = managed(root, "vault.json")?;
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(DomainError::Storage),
+    };
+    let mut bytes = vec![];
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DomainError::Storage)?;
+    if bytes.len() > 4096 {
+        return Err(DomainError::Corrupt);
+    }
+    let version: VaultFormat = serde_json::from_slice(&bytes).map_err(|_| DomainError::Corrupt)?;
+    if version.format_version != 1 || version.material_format_version != 1 {
+        return Err(DomainError::Invalid(
+            "Неизвестная версия Vault. Откройте совместимой версией Vemi; repair запрещён.".into(),
+        ));
+    }
+    Ok(Some(version))
+}
+pub(crate) fn initialize(root: &Path) -> Result<()> {
+    if check(root)?.is_none() {
+        atomic_write(
+            &managed(root, "vault.json")?,
+            b"{\"formatVersion\":1,\"materialFormatVersion\":1}\n",
+        )?;
+    }
+    Ok(())
+}

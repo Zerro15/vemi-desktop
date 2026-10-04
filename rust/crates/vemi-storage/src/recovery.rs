@@ -15,3 +15,10 @@ pub(crate) fn hash_file(path: &Path) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+
+pub(crate) fn hash_file_bytes(seed: u64, index: u32) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(seed.to_be_bytes());
+    hash.update(index.to_be_bytes());
+    hash.finalize().into()
+}

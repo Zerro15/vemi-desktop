@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::Read,
     path::Path,
 };
 use vemi_core::{id::Id, model::Material};
@@ -54,23 +55,42 @@ impl Report {
     }
 }
 
-pub(crate) fn read_source(root: &Path, id: Id) -> std::result::Result<Material, ()> {
+enum SourceFailure {
+    Missing,
+    Inaccessible,
+    Corrupt,
+}
+fn read_source(root: &Path, id: Id) -> std::result::Result<Material, SourceFailure> {
     use std::io::Read;
-    let p = managed(root, &format!("materials/{id}/source.md")).map_err(|_| ())?;
-    let f = fs::File::open(p).map_err(|_| ())?;
-    if !f.metadata().map_err(|_| ())?.is_file() {
-        return Err(());
+    let p =
+        managed(root, &format!("materials/{id}/source.md")).map_err(|_| SourceFailure::Corrupt)?;
+    let f = fs::File::open(p).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => SourceFailure::Missing,
+        _ => SourceFailure::Inaccessible,
+    })?;
+    if !f
+        .metadata()
+        .map_err(|_| SourceFailure::Inaccessible)?
+        .is_file()
+    {
+        return Err(SourceFailure::Corrupt);
     }
     let mut text = String::new();
     f.take(4 * 1024 * 1024 + 1)
         .read_to_string(&mut text)
-        .map_err(|_| ())?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                SourceFailure::Corrupt
+            } else {
+                SourceFailure::Inaccessible
+            }
+        })?;
     if text.len() > 4 * 1024 * 1024 {
-        return Err(());
+        return Err(SourceFailure::Corrupt);
     }
-    let m = parse_document(&text).map_err(|_| ())?;
+    let m = parse_document(&text).map_err(|_| SourceFailure::Corrupt)?;
     if m.id != id {
-        return Err(());
+        return Err(SourceFailure::Corrupt);
     }
     Ok(m)
 }
@@ -124,6 +144,23 @@ pub fn doctor(root: &Path) -> Report {
             return report;
         }
     };
+    if crate::format::check(&root).is_err() {
+        report.add(
+            "ERROR",
+            "vault_format",
+            None,
+            "Vault format повреждён/не поддерживается; repair запрещён.",
+        );
+        return report;
+    }
+    if root.join(".restore-incomplete").exists() {
+        report.add(
+            "ERROR",
+            "restore_incomplete",
+            None,
+            "Restore не завершён; не открывать как обычный Vault.",
+        );
+    }
     if !root.join("vault.json").exists() {
         report.add(
             "WARNING",
@@ -134,6 +171,19 @@ pub fn doctor(root: &Path) -> Report {
     }
     let mut canonical = HashMap::new();
     let mut refs = HashSet::new();
+    let known_ids: HashSet<String> = managed(&root, "index.sqlite3")
+        .ok()
+        .and_then(|path| read_index(&path).ok())
+        .and_then(|conn| {
+            conn.prepare("SELECT id FROM materials")
+                .ok()
+                .and_then(|mut q| {
+                    q.query_map([], |r| r.get::<_, String>(0))
+                        .ok()
+                        .and_then(|rows| rows.collect::<rusqlite::Result<HashSet<_>>>().ok())
+                })
+        })
+        .unwrap_or_default();
     let base = match managed(&root, "materials")
         .and_then(|p| fs::read_dir(p).map_err(|_| vemi_core::error::DomainError::Storage))
     {
@@ -171,6 +221,7 @@ pub fn doctor(root: &Path) -> Report {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
+        let is_directory = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let id = match name.parse::<Id>() {
             Ok(id) if id.to_string() == name => id,
             Ok(_) => {
@@ -183,6 +234,15 @@ pub fn doctor(root: &Path) -> Report {
                 continue;
             }
             Err(_) => {
+                if is_directory {
+                    report.add(
+                        "ERROR",
+                        "unknown_material_directory",
+                        None,
+                        "Неизвестный каталог в materials сохранён; repair/backup приостановлены.",
+                    );
+                    continue;
+                }
                 report.add(
                     "WARNING",
                     "unknown_file",
@@ -194,21 +254,51 @@ pub fn doctor(root: &Path) -> Report {
         };
         let m = match read_source(&root, id) {
             Ok(m) => m,
-            Err(_) => {
-                let missing = managed(&root, &format!("materials/{id}/source.md"))
-                    .is_ok_and(|p| matches!(p.try_exists(), Ok(false)));
-                report
-                    .states
-                    .push((name.clone(), if missing { "Missing" } else { "Corrupt" }));
+            Err(problem) => {
+                if matches!(problem, SourceFailure::Missing) && !known_ids.contains(&id.to_string())
+                {
+                    report.states.push((name.clone(), "Quarantined"));
+                    report.add("WARNING","incomplete_capture",Some(name),"Незавершённая запись без source сохранена. Восстановление/удаление не выполняется.");
+                    continue;
+                }
+                let state = match problem {
+                    SourceFailure::Missing => "Missing",
+                    SourceFailure::Inaccessible => "Inaccessible",
+                    SourceFailure::Corrupt => "Corrupt",
+                };
+                report.states.push((name.clone(), state));
                 report.add(
                     "ERROR",
-                    "source_missing_or_corrupt",
+                    match problem {
+                        SourceFailure::Missing => "source_missing",
+                        SourceFailure::Inaccessible => "source_inaccessible",
+                        SourceFailure::Corrupt => "source_corrupt",
+                    },
                     Some(name),
-                    "Source отсутствует, недоступен или повреждён. Сохранён на месте.",
+                    match problem {
+                        SourceFailure::Missing => {
+                            "Source отсутствует. Last-known snapshot сохранён."
+                        }
+                        SourceFailure::Inaccessible => {
+                            "Нет доступа к source или ошибка файловой системы. Scan остановлен."
+                        }
+                        SourceFailure::Corrupt => {
+                            "Markdown/UUID source повреждён. Файл сохранён на месте."
+                        }
+                    },
                 );
                 continue;
             }
         };
+        if !entry.file_type().map_err(|_| ()).is_ok_and(|t| t.is_dir()) {
+            report.add(
+                "ERROR",
+                "invalid_material_entry",
+                Some(id.to_string()),
+                "Путь Material должен быть каталогом; файл сохранён.",
+            );
+            continue;
+        }
         report.states.push((
             id.to_string(),
             if m.deleted_at.is_some() {
@@ -228,14 +318,29 @@ pub fn doctor(root: &Path) -> Report {
         if let Some(reference) = &m.original_ref {
             refs.insert(reference.clone());
             match managed(&root, reference) {
-                Ok(p) if p.is_file() => {
+                Ok(p)
+                    if p.metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() <= vemi_core::model::MAX_FILE) =>
+                {
                     let digest = managed(&root, &format!("originals/{id}/original.sha256"));
-                    match digest.and_then(|p| fs::read_to_string(p).map_err(|_| vemi_core::error::DomainError::Storage)) {
+                    match digest.and_then(|p| {
+                        let f=fs::File::open(p).map_err(|_|vemi_core::error::DomainError::Storage)?;
+                        let mut expected=String::new();
+                        f.take(65).read_to_string(&mut expected).map_err(|_|vemi_core::error::DomainError::Storage)?;
+                        if expected.len()!=64 { return Err(vemi_core::error::DomainError::Corrupt); }
+                        Ok(expected)
+                    }) {
                         Ok(expected) if hash_file(&p).is_ok_and(|actual| actual == expected) => {},
                         Ok(_) => report.add("ERROR", "original_changed", Some(id.to_string()), "Checksum оригинала не совпадает или файл недоступен. Ничего не удалено."),
                         Err(_) => report.add("WARNING", "original_unverified", Some(id.to_string()), "Оригинал не имеет доступного checksum; legacy import не проверен по hash."),
                     }
                 }
+                Ok(p) if p.is_file() => report.add(
+                    "ERROR",
+                    "original_oversized",
+                    Some(id.to_string()),
+                    "Оригинал превышает лимит; данные оставлены без изменений.",
+                ),
                 _ => report.add(
                     "ERROR",
                     "original_missing",
@@ -430,22 +535,50 @@ pub fn doctor(root: &Path) -> Report {
                 "Не все canonical Materials присутствуют в индексе.",
             );
         }
-        let fts: HashSet<String> = conn
-            .prepare("SELECT material_id FROM material_fts")?
-            .query_map([], |r| r.get(0))?
+        let fts_rows: Vec<(String, String, String, String)> = conn
+            .prepare("SELECT material_id,title,body,metadata FROM material_fts")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let fts: HashSet<String> = fts_rows.iter().map(|r| r.0.clone()).collect();
         let expected: HashSet<String> = canonical
             .iter()
             .filter(|(_, m)| m.deleted_at.is_none())
             .map(|(id, _)| id.clone())
             .collect();
-        if fts != expected {
+        if fts != expected || fts.len() != fts_rows.len() {
             report.add(
                 "ERROR",
                 "fts_mismatch",
                 None,
                 "FTS membership отличается от sources; нужен rebuild.",
             );
+        } else {
+            for (id, title, body, metadata) in fts_rows {
+                if let Some(m) = canonical.get(&id) {
+                    let expected_body = format!(
+                        "{}\n{}",
+                        m.body,
+                        m.confirmed.as_ref().map(|v| v.text.as_str()).unwrap_or("")
+                    );
+                    let expected_metadata = format!(
+                        "{} {} {}",
+                        m.metadata.category,
+                        m.metadata.project,
+                        m.metadata.tags.join(" ")
+                    );
+                    if title != m.metadata.title
+                        || body != expected_body
+                        || metadata != expected_metadata
+                    {
+                        report.add(
+                            "ERROR",
+                            "fts_mismatch",
+                            Some(id),
+                            "FTS содержимое отличается от canonical source.",
+                        );
+                    }
+                }
+            }
         }
         // Read-only query forces the FTS index to be read too.
         conn.query_row(

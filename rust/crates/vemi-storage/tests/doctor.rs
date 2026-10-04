@@ -34,6 +34,33 @@ fn doctor_is_read_only_even_with_active_writer() {
     drop(v);
 }
 #[test]
+fn doctor_marks_unknown_incomplete_capture_quarantined_and_preserves_it() {
+    let (d, _) = fixture();
+    let partial = d
+        .path()
+        .join(format!("materials/{}", vemi_core::id::Id::new()));
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("source.md.tmp"), "partial bytes").unwrap();
+    let report = doctor(d.path());
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "incomplete_capture")
+    );
+    assert!(
+        report
+            .states
+            .iter()
+            .any(|(_, state)| *state == "Quarantined")
+    );
+    assert!(Vault::repair_index(d.path()).is_ok());
+    assert_eq!(
+        fs::read_to_string(partial.join("source.md.tmp")).unwrap(),
+        "partial bytes"
+    );
+}
+#[test]
 fn corrupt_empty_missing_database_can_be_explicitly_rebuilt_with_original_preserved() {
     for content in [Some(b"not sqlite".as_slice()), Some(b"".as_slice()), None] {
         let (d, m) = fixture();
@@ -117,4 +144,24 @@ fn doctor_detects_fts_and_snapshot_loss_and_orphan_files() {
         fs::read_to_string(orphan.join("user.bin")).unwrap(),
         "retain"
     );
+}
+
+#[test]
+fn doctor_detects_stale_fts_content_even_when_rows_are_present() {
+    let (d, m) = fixture();
+    let conn = rusqlite::Connection::open(d.path().join("index.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE material_fts SET body='stale cache' WHERE material_id=?1",
+        [m.id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(
+        doctor(d.path())
+            .findings
+            .iter()
+            .any(|f| f.code == "fts_mismatch")
+    );
+    Vault::repair_index(d.path()).unwrap();
+    assert!(doctor(d.path()).healthy());
 }

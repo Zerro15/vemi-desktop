@@ -1,0 +1,69 @@
+{
+  "date": "2026-10-04",
+  "host": {
+    "cpu": "Intel Core i5-1135G7 @ 2.40GHz",
+    "ramBytes": 16859357184,
+    "os": "Ubuntu WSL2, Linux 6.18.40.1-microsoft-standard-WSL2",
+    "filesystem": "WSL2 ext4 under /home",
+    "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "build": "release",
+    "seed": 1729,
+    "profile": "text repeats per item: 8, 32, 128, 16; URL/PDF/image/file metadata; tags/projects; 1% tombstones; 10% confirmed memory"
+  },
+  "method": {
+    "coldOpenMs": "Vault open against a generated, already-indexed vault; includes source scan/reconcile. OS page cache was not cleared, so this is not a disk-cold measurement.",
+    "fixtureIndexMs": "First Vault open/index after generating canonical Markdown files.",
+    "fullReindexMs": "Explicit full refresh plus FTS rebuild.",
+    "doctorMs": "Read-only doctor after the writer closes and SQLite checkpoint completes.",
+    "sqliteRebuildMs": "Remove only synthetic SQLite index/sidecars, then open and rebuild from canonical files.",
+    "incrementalReconcile": "Not implemented; startup scans every source to detect external edits."
+  },
+  "results": [
+    {
+      "materials": 1000,
+      "status": "completed",
+      "timingsMs": {
+        "fixtureIndex": 324,
+        "coldOpen": 62,
+        "fullReindex": 281,
+        "ftsSearch": 45,
+        "listFirstPage": 38,
+        "getMaterial": 36,
+        "captureText": 10,
+        "updateMetadata": 44,
+        "softDelete": 41,
+        "doctor": 48,
+        "sqliteRebuild": 234
+      }
+    },
+    {
+      "materials": 10000,
+      "status": "completed",
+      "timingsMs": {
+        "fixtureIndex": 29702,
+        "coldOpen": 526,
+        "fullReindex": 31672,
+        "ftsSearch": 451,
+        "listFirstPage": 354,
+        "getMaterial": 324,
+        "captureText": 20,
+        "updateMetadata": 359,
+        "softDelete": 406,
+        "doctor": 558,
+        "sqliteRebuild": 31223
+      }
+    },
+    {
+      "materials": 100000,
+      "status": "incomplete",
+      "cutoffMinutes": 30,
+      "completedStage": "initial fixture indexing did not commit",
+      "observed": "Main SQLite file remained 4 KiB while its WAL grew to about 297 MiB. The generated canonical files occupied about 0.9 GiB. The process was stopped at the declared cutoff; no benchmark timings are claimed."
+    }
+  ],
+  "analysis": {
+    "confirmedBottleneck": "Full initial index/rebuild across 100k filesystem entries and FTS rows is not practical within a 30 minute local run. 10k full reindex and rebuild each take about 32 seconds.",
+    "implementedImprovement": "Reuse the already-loaded snapshot map instead of issuing one SQLite lookup per Material; avoid reparsing each source during apply; reuse prepared SQL statements for batch index/FTS rebuilds.",
+    "remaining": "The 100k gate remains open. Startup checks all Markdown sources to preserve detection of manual edits; no mtime-only shortcut was added because it can miss same-size edits with restored timestamps. Profile is a synthetic stress workload and timings are not a product SLA."
+  }
+}

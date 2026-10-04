@@ -1,7 +1,7 @@
 use crate::db::Db;
 use chrono::Utc;
 use parking_lot::Mutex;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -171,38 +171,61 @@ impl Inner {
     }
     fn index(&self, m: &Material) -> Result<()> {
         let conn = self.db.lock();
-        let snapshot = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
-        conn.execute("INSERT INTO materials(id,revision,title,deleted_at,confirmed,snapshot) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,deleted_at=excluded.deleted_at,confirmed=excluded.confirmed,snapshot=excluded.snapshot",
-            params![m.id.to_string(),m.revision,m.metadata.title,m.deleted_at.map(|t|t.to_rfc3339()),m.confirmed.is_some(),snapshot]).map_err(sql_error)?;
-        conn.execute(
-            "DELETE FROM material_fts WHERE material_id=?1",
-            [m.id.to_string()],
-        )
-        .map_err(sql_error)?;
-        if m.deleted_at.is_none() {
-            let memory = m.confirmed.as_ref().map(|v| v.text.as_str()).unwrap_or("");
-            let meta = format!(
-                "{} {} {}",
-                m.metadata.category,
-                m.metadata.project,
-                m.metadata.tags.join(" ")
-            );
-            conn.execute(
+        Self::index_many(&conn, std::iter::once(m))
+    }
+    fn index_many<'a>(
+        conn: &rusqlite::Connection,
+        materials: impl IntoIterator<Item = &'a Material>,
+    ) -> Result<()> {
+        let mut upsert = conn
+            .prepare_cached("INSERT INTO materials(id,revision,title,deleted_at,confirmed,snapshot) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,deleted_at=excluded.deleted_at,confirmed=excluded.confirmed,snapshot=excluded.snapshot")
+            .map_err(sql_error)?;
+        let mut delete_fts = conn
+            .prepare_cached("DELETE FROM material_fts WHERE material_id=?1")
+            .map_err(sql_error)?;
+        let mut insert_fts = conn
+            .prepare_cached(
                 "INSERT INTO material_fts(material_id,title,body,metadata) VALUES (?1,?2,?3,?4)",
-                params![
-                    m.id.to_string(),
-                    m.metadata.title,
-                    format!("{}\n{memory}", m.body),
-                    meta
-                ],
             )
             .map_err(sql_error)?;
+        for m in materials {
+            let id = m.id.to_string();
+            let snapshot = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
+            upsert
+                .execute(params![
+                    id,
+                    m.revision,
+                    m.metadata.title,
+                    m.deleted_at.map(|t| t.to_rfc3339()),
+                    m.confirmed.is_some(),
+                    snapshot
+                ])
+                .map_err(sql_error)?;
+            delete_fts.execute([&id]).map_err(sql_error)?;
+            if m.deleted_at.is_none() {
+                let memory = m.confirmed.as_ref().map(|v| v.text.as_str()).unwrap_or("");
+                let meta = format!(
+                    "{} {} {}",
+                    m.metadata.category,
+                    m.metadata.project,
+                    m.metadata.tags.join(" ")
+                );
+                insert_fts
+                    .execute(params![
+                        id,
+                        m.metadata.title,
+                        format!("{}\n{memory}", m.body),
+                        meta
+                    ])
+                    .map_err(sql_error)?;
+            }
         }
         Ok(())
     }
     fn refresh(&self) -> Result<()> {
         let base = managed(&self.root, "materials")?;
         let mut snapshots = vec![];
+        let mut normalize_sources = vec![];
         // A missing directory is never a tombstone. Preserve every last-known row.
         let known: std::collections::HashMap<String, String> = {
             let conn = self.db.lock();
@@ -249,23 +272,17 @@ impl Inner {
             let mut m = self.read(id)?;
             fault("parse")?;
             seen.insert(id.to_string());
-            let old: Option<String> = self
-                .db
-                .lock()
-                .query_row(
-                    "SELECT snapshot FROM materials WHERE id=?1",
-                    [id.to_string()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql_error)?;
-            if let Some(old) = old {
+            let source = m.clone();
+            if let Some(old) = known.get(&name) {
                 let previous: Material =
-                    serde_json::from_str(&old).map_err(|_| DomainError::Corrupt)?;
+                    serde_json::from_str(old).map_err(|_| DomainError::Corrupt)?;
                 if m != previous && m.revision <= previous.revision {
                     m.revision = previous.revision;
                     m.bump(Utc::now())?;
                 }
+            }
+            if m != source {
+                normalize_sources.push(m.clone());
             }
             snapshots.push(m);
         }
@@ -274,18 +291,18 @@ impl Inner {
         }
         // No source writes until the complete scan and all parses succeeded.
         fault("scan_apply")?;
+        for m in &normalize_sources {
+            self.write(m)?;
+        }
+        let mut changed = Vec::new();
         for m in &snapshots {
-            if self.read(m.id)? != *m {
-                self.write(m)?;
+            let current = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
+            if known.get(&m.id.to_string()) != Some(&current) {
+                changed.push(m);
             }
         }
         self.db.transaction(&mut || {
-            for m in &snapshots {
-                let current = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
-                if known.get(&m.id.to_string()) != Some(&current) {
-                    self.index(m)?;
-                }
-            }
+            Self::index_many(&self.db.lock(), changed.iter().copied())?;
             fault("scan_commit")?;
             Ok(())
         })
@@ -323,6 +340,7 @@ impl Vault {
     pub fn repair_index(root: &Path) -> Result<()> {
         reject_link(root)?;
         let root = root.canonicalize().map_err(io_error)?;
+        crate::format::check(&root)?;
         let lock = writer_lock(&root)?;
         let mut report = crate::diagnostics::doctor(&root);
         if report.findings.iter().any(|f| f.code == "index_busy") {
@@ -378,7 +396,19 @@ impl Vault {
         reject_link(root)?;
         fs::create_dir_all(root).map_err(io_error)?;
         let root = root.canonicalize().map_err(io_error)?;
+        if root
+            .join(".restore-incomplete")
+            .try_exists()
+            .map_err(io_error)?
+        {
+            return Err(DomainError::Corrupt);
+        }
+        crate::format::check(&root)?;
+        let fresh = fs::read_dir(&root).map_err(io_error)?.next().is_none();
         let lock = writer_lock(&root)?;
+        if fresh {
+            crate::format::initialize(&root)?;
+        }
         // Never recreate a missing materials directory in an existing indexed vault.
         if root.join("index.sqlite3").exists()
             && !root.join("materials").try_exists().map_err(io_error)?
@@ -626,19 +656,20 @@ impl Vault {
                 .lock()
                 .execute("DELETE FROM material_fts", [])
                 .map_err(sql_error)?;
-            let snapshots: Vec<String> = {
+            let snapshots: Vec<Material> = {
                 let conn = inner.db.lock();
                 let mut stmt = conn
                     .prepare("SELECT snapshot FROM materials")
                     .map_err(sql_error)?;
                 stmt.query_map([], |r| r.get(0))
                     .map_err(sql_error)?
-                    .collect::<std::result::Result<_, _>>()
+                    .collect::<std::result::Result<Vec<String>, _>>()
                     .map_err(sql_error)?
+                    .into_iter()
+                    .map(|s| serde_json::from_str(&s).map_err(|_| DomainError::Corrupt))
+                    .collect::<Result<Vec<_>>>()?
             };
-            for s in snapshots {
-                inner.index(&serde_json::from_str(&s).map_err(|_| DomainError::Corrupt)?)?;
-            }
+            Inner::index_many(&inner.db.lock(), snapshots.iter())?;
             Ok(())
         })
     }
@@ -647,9 +678,14 @@ impl Vault {
 // Fault hooks cannot be enabled in production builds. Per-thread avoids test races.
 #[cfg(test)]
 thread_local! { static FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
+#[cfg(test)]
+thread_local! { static CRASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn fault(point: &str) -> Result<()> {
     #[cfg(test)]
     if FAILURE.with(|p| p.borrow().as_deref() == Some(point)) {
+        if CRASH.with(std::cell::Cell::get) {
+            std::process::exit(91);
+        }
         return Err(DomainError::Storage);
     }
     let _ = point;
@@ -693,6 +729,55 @@ mod tests {
                 let actual = reopened.get(base.id).unwrap();
                 assert!(actual == base || actual == next, "{action}/{point}");
                 assert_eq!(actual.body, "original body");
+            }
+        }
+    }
+    #[test]
+    fn storage_recovery_crash_subprocess_child() {
+        let Ok(root) = std::env::var("VEMI_CRASH_TEST_VAULT") else {
+            return;
+        };
+        let point = std::env::var("VEMI_CRASH_TEST_POINT").unwrap();
+        let vault = Vault::open(root).unwrap();
+        FAILURE.with(|f| *f.borrow_mut() = Some(point));
+        CRASH.with(|c| c.set(true));
+        let _ = vault.capture_text(
+            Metadata {
+                title: "after crash".into(),
+                ..Default::default()
+            },
+            "body survives interrupted create".into(),
+        );
+        panic!("injection point was not reached");
+    }
+    #[test]
+    fn storage_recovery_real_process_termination_at_create_boundaries() {
+        for (point, committed) in [
+            ("capture_text_before_source", false),
+            ("write_temp", false),
+            ("write_rename", true),
+            ("capture_text_after_source", true),
+            ("index_commit", true),
+            ("after_commit", true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            drop(v);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "vault::tests::storage_recovery_crash_subprocess_child",
+                ])
+                .env("VEMI_CRASH_TEST_VAULT", d.path())
+                .env("VEMI_CRASH_TEST_POINT", point)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(91), "{point}");
+            let reopened = Vault::open(d.path()).unwrap();
+            let items = reopened.list(0, 100, false).unwrap();
+            assert_eq!(items.len(), usize::from(committed), "{point}");
+            if committed {
+                assert_eq!(items[0].body, "body survives interrupted create");
             }
         }
     }

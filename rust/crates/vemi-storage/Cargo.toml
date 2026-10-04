@@ -16,6 +16,7 @@ parking_lot = "0.12"
 tempfile.workspace = true
 fs2 = "0.4"
 sha2 = "0.10"
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
