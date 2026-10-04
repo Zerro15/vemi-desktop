@@ -111,4 +111,3 @@ describe('Alpha local desktop UI', () => {
     const { api, unmount } = await captured(); unmount(); expect(api.removed).toHaveBeenCalled();
   });
 });
-

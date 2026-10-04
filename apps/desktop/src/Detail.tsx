@@ -4,10 +4,10 @@ import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
 
-export function Detail({ material: m, api, busy, operate, close, report }: {
+export function Detail({ material: m, api, busy, operate, close, report, refreshed }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
-  close: () => void; report: (e: unknown) => void;
+  close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
 }) {
   const saved = () => ({ title: m.metadata.title, category: m.metadata.category, project: m.metadata.project,
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
@@ -30,6 +30,7 @@ export function Detail({ material: m, api, busy, operate, close, report }: {
   async function discard() {
     try {
       const fresh = await api.getMaterial(m.id);
+      refreshed(fresh);
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
         actionKind: 'task', actionTitle: '', revision: fresh.revision });

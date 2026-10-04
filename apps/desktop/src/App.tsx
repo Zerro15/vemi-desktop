@@ -123,6 +123,6 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>}
     </main>
-    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected} close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }
