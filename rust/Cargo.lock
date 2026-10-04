@@ -1016,6 +1016,7 @@ dependencies = [
  "tempfile",
  "vemi-core",
  "vemi-runtime",
+ "vemi-storage",
 ]
 
 [[package]]
@@ -1063,6 +1064,7 @@ dependencies = [
  "parking_lot",
  "rusqlite",
  "rusqlite_migration",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",

@@ -75,6 +75,18 @@ fn directory(root: &Path, relative: &str) -> Result<PathBuf> {
     reject_link(&path)?;
     Ok(path)
 }
+pub(crate) fn writer_lock(root: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(managed(root, ".vemi.lock")?)
+        .map_err(io_error)?;
+    fs2::FileExt::try_lock_exclusive(&lock)
+        .map_err(|_| DomainError::Invalid("Vault уже открыт другим процессом".into()))?;
+    Ok(lock)
+}
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     reject_link(path)?;
     let parent = path.parent().ok_or(DomainError::Storage)?;
@@ -307,21 +319,66 @@ impl AuditLog for Inner {
     }
 }
 impl Vault {
+    /// Explicit safe cache rebuild; old DB/sidecars remain in a recovery directory.
+    pub fn repair_index(root: &Path) -> Result<()> {
+        reject_link(root)?;
+        let root = root.canonicalize().map_err(io_error)?;
+        let lock = writer_lock(&root)?;
+        let mut report = crate::diagnostics::doctor(&root);
+        if report.findings.iter().any(|f| f.code == "index_busy") {
+            let existing = Db::open(&managed(&root, "index.sqlite3")?)?;
+            existing
+                .lock()
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .map_err(sql_error)?;
+            drop(existing);
+            report = crate::diagnostics::doctor(&root);
+        }
+        if !report.repairable() {
+            return Err(DomainError::Corrupt);
+        }
+        let staging = format!(".repair-{}.sqlite3", Id::new());
+        let db = Db::open(&managed(&root, &staging)?)?;
+        let inner = Inner {
+            root: root.clone(),
+            db,
+            _lock: lock,
+        };
+        inner.refresh()?;
+        inner
+            .db
+            .lock()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .map_err(sql_error)?;
+        // Close staging DB before Windows moves. Keep writer lock through install.
+        let Inner {
+            db, _lock: lock, ..
+        } = inner;
+        drop(db);
+        let recovery = format!(".recovery/{}", Id::new());
+        directory(&root, &recovery)?;
+        for name in ["index.sqlite3", "index.sqlite3-wal", "index.sqlite3-shm"] {
+            let old = managed(&root, name)?;
+            if old.try_exists().map_err(io_error)? {
+                fs::rename(old, managed(&root, &format!("{recovery}/{name}"))?)
+                    .map_err(io_error)?;
+            }
+        }
+        fs::rename(managed(&root, &staging)?, managed(&root, "index.sqlite3")?)
+            .map_err(io_error)?;
+        #[cfg(unix)]
+        File::open(&root)
+            .and_then(|f| f.sync_all())
+            .map_err(io_error)?;
+        drop(lock);
+        Ok(())
+    }
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
         reject_link(root)?;
         fs::create_dir_all(root).map_err(io_error)?;
         let root = root.canonicalize().map_err(io_error)?;
-        let lock_path = managed(&root, ".vemi.lock")?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .map_err(io_error)?;
-        fs2::FileExt::try_lock_exclusive(&lock)
-            .map_err(|_| DomainError::Invalid("Vault уже открыт другим процессом".into()))?;
+        let lock = writer_lock(&root)?;
         // Never recreate a missing materials directory in an existing indexed vault.
         if root.join("index.sqlite3").exists()
             && !root.join("materials").try_exists().map_err(io_error)?
