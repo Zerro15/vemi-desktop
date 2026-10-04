@@ -66,6 +66,23 @@ original checksum error или future schema отказывается. Созд�
 Если corrupt DB не читается, восстановить список утраченных source из неё не обещается;
 сама старая DB сохранена для ручного анализа. Repair не является canonical backup.
 
+## Масштаб и измерения
+
+Синтетический release baseline с seed `1729` сохранён в
+[`storage-benchmark-baseline.json`](storage-benchmark-baseline.json). Это WSL2/ext4 на
+i5-1135G7, 16 GiB RAM; page cache не сбрасывался, поэтому cold open — повторное открытие
+уже проиндексированного Vault, а не холодное чтение диска. На 10k полный reindex занимает
+31.7 s, SQLite rebuild — 31.2 s; на 1k — 281 ms и 234 ms. Initial indexing synthetic 100k
+не завершился за 30 минут (около 0.9 GiB canonical files, WAL около 297 MiB); 100k timing
+не заявляется. Это подтверждённый scale blocker перед Alpha для больших Vault.
+
+Batch rebuild повторно использует подготовленные SQLite statements и загруженные snapshots.
+Incremental reconcile отсутствует: на обычном открытии Vemi проверяет каждый source, чтобы
+не пропускать ручные изменения Markdown. Mtime/size-only пропуск не включён, поскольку
+он способен пропустить same-size edit с восстановленным timestamp. Поэтому открытие
+существующего 10k Vault заняло около 0.53 s, но полный reindex/rebuild остаётся медленным.
+Эти измерения — локальный baseline, не CI gate и не продуктовый SLA.
+
 ## Проверки
 
 `cargo test --locked -p vemi-storage storage_recovery` и integration suite
