@@ -39,3 +39,9 @@ Search ограничен 100 results в foundation. Provider labels честн�
 События native bridge: `material:changed`, `analysis:ready` → MaterialChanged{id,revision};
 `error` → CommandError. `sync:progress` → SyncProgress зарезервирован; fake progress не emit.
 Подписки снимаются при unmount. Ошибки не включают SQL или абсолютные пользовательские paths.
+
+## Alpha UI
+`inboxOnly` (optional false) фильтрует неподтверждённые материалы до pagination.
+UI хранит capture/edit drafts локально в WebView; revision черновика сохраняется для CAS.
+Будущие consent controls и Noop reanalysis скрыты до появления работающего provider.
+UI отображает безопасные сообщения по allowlist error code.

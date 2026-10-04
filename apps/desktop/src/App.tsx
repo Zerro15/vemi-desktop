@@ -1,38 +1,62 @@
 import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
-import { localError, type VemiApi, type MaterialDto, type MetadataDto, type ActionInput, type PolicyDto, type CommandError } from './api';
-import type { OriginalInfo } from '../../../bindings/types';
+import { localError, type VemiApi, type MaterialDto, type MetadataDto, type CommandError } from './api';
+import { useDraft } from './drafts';
+import { Detail } from './Detail';
 
 type View = 'Главная' | 'Входящие' | 'Память' | 'Поиск' | 'Настройки';
 const views: View[] = ['Главная', 'Входящие', 'Память', 'Поиск', 'Настройки'];
+export const kinds = { text: 'Текст', url: 'Ссылка', pdf: 'PDF', image: 'Изображение', file: 'Файл' };
+export const date = (value: string) => new Date(value).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 function metadata(title: string): MetadataDto { return { title, category: '', project: '', tags: [] }; }
+function excerpt(m: MaterialDto, query: string) {
+  const text = m.confirmed?.text || m.body || m.analysis.summary || m.originalName || m.url || '';
+  const at = query ? text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase()) : -1;
+  return text.slice(Math.max(0, at - 50), Math.max(0, at - 50) + 180);
+}
+function Highlight({ text, query }: { text: string; query: string }) {
+  const at = query.trim() ? text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase()) : -1;
+  return at < 0 ? text : <>{text.slice(0, at)}<mark>{text.slice(at, at + query.length)}</mark>{text.slice(at + query.length)}</>;
+}
 export function App({ api }: { api: VemiApi }) {
   const [view, setView] = useState<View>('Главная');
   const [items, setItems] = useState<MaterialDto[]>([]);
   const [selected, setSelected] = useState<MaterialDto | null>(null);
-  const [selectionSerial, setSelectionSerial] = useState(0);
   const [error, setError] = useState<CommandError | null>(null);
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [url, setUrl] = useState('');
+  const [draft, setDraft, draftFailed] = useDraft('vemi.capture.v1', { title: '', body: '', url: '' });
+  const [welcome, setWelcome] = useDraft('vemi.welcome.v1', { seen: false });
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [offset, setOffset] = useState(0);
   const [next, setNext] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
+  const [listFailed, setListFailed] = useState(false);
   const generation = useRef(0);
+  const opening = useRef(0);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const navigate = useCallback((v: View) => {
+    opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+  }, []);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
-    setLoading(true);
+    if (view === 'Настройки') return;
+    setLoading(true); setListFailed(false);
     try {
       const page = view === 'Поиск'
         ? await api.searchMaterials({ query, limit: 100 })
-        : await api.listMaterials({ offset, limit: 30, memoryOnly: view === 'Память' });
+        : await api.listMaterials({ offset, limit: 30, memoryOnly: view === 'Память', inboxOnly: view === 'Входящие' });
       if (current === generation.current) { setItems(page.items); setNext(page.nextOffset); }
-    } catch (e) { if (current === generation.current) setError(localError(e)); }
+    } catch (e) { if (current === generation.current) { setError(localError(e)); setListFailed(true); setItems([]); } }
     finally { if (current === generation.current) setLoading(false); }
   }, [api, offset, query, view]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { const counter = generation; const timer = setTimeout(() => void refresh(), view === 'Поиск' ? 200 : 0); return () => { clearTimeout(timer); counter.current++; }; }, [refresh, view]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
+      if (e.key === 'Escape') { opening.current++; setSelected(null); }
+    };
+    window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
+  }, [navigate]);
   useEffect(() => {
     let active = true;
     void api.status().then(s => { if (active && s.contractVersion !== 1) setError({ code: 'invalid', message: 'Обновите приложение: версия данных не поддерживается.' }); }).catch(e => { if (active) setError(localError(e)); });
@@ -41,92 +65,64 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     let active = true;
     let remove: (() => void)[] = [];
-    void api.subscribe(() => { if (active) { void refresh(); setNotice('Список обновлён. Открытые поля сохраняются до вашего действия.'); } }, e => { if (active) setError(e); })
+    void api.subscribe(() => { if (active) void refresh(); }, e => { if (active) setError(localError(e)); })
       .then(fns => { if (active) remove = fns; else fns.forEach(fn => fn()); })
       .catch(e => { if (active) setError(localError(e)); });
     return () => { active = false; remove.forEach(fn => fn()); };
   }, [api, refresh]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setNotice('');
+    const current = ++opening.current;
     try {
       const material = await operation();
-      setSelected(material.deletedAt ? null : material);
-      if (clearCapture) { setTitle(''); setBody(''); setUrl(''); }
+      if (current === opening.current) setSelected(material.deletedAt ? null : material);
+      if (clearCapture) setDraft({ title: '', body: '', url: '' });
+      setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
       return material;
     } catch (e) { const issue = localError(e); if (issue.code !== 'cancelled') setError(issue); }
     finally { setBusy(false); }
   }
   async function open(id: string) {
+    const current = ++opening.current;
     setError(null);
-    try { setSelected(await api.getMaterial(id)); setSelectionSerial(n => n + 1); } catch (e) { setError(localError(e)); }
+    try { const m = await api.getMaterial(id); if (current === opening.current) setSelected(m); } catch (e) { if (current === opening.current) setError(localError(e)); }
   }
   function capture(e: FormEvent) {
     e.preventDefault();
-    void operate(() => url.trim()
-      ? api.captureUrl({ metadata: metadata(title), url: url.trim(), body })
-      : api.captureText({ metadata: metadata(title), body }), true);
+    const title = draft.title.trim() || (draft.url.trim() || draft.body.trim().split('\n')[0]).slice(0, 200);
+    void operate(() => draft.url.trim()
+      ? api.captureUrl({ metadata: metadata(title), url: draft.url.trim(), body: draft.body })
+      : api.captureText({ metadata: metadata(title), body: draft.body }), true);
   }
+  const empty = view === 'Входящие' ? 'Всё разобрано. Новые материалы появятся здесь для подтверждения.' : view === 'Память' ? 'Здесь будет то, что вы подтвердили. Откройте материал во входящих и сохраните его в память.' : view === 'Поиск' ? query.trim() ? 'Совпадений нет. Попробуйте другое слово из текста, названия или тегов.' : 'Введите слово или фразу, которую хотите найти.' : 'Добавьте первый текст, ссылку или файл — он появится здесь.';
   return <div className="layout">
-    <nav aria-label="Разделы"><div className="brand">Vemi<span>Desktop</span></div><p className="offline">На вашем устройстве</p>
-      {views.map(v => <button key={v} aria-current={view === v ? 'page' : undefined} onClick={() => { setView(v); setOffset(0); setError(null); }}>{v}</button>)}
-      <small>Локальная основа · v1<br />Без обязательного аккаунта</small>
+    <nav aria-label="Разделы"><div className="brand">Vemi<span>Личная память</span></div>
+      {views.map((v, i) => <button key={v} disabled={busy} aria-current={view === v ? 'page' : undefined} onClick={() => navigate(v)}><span aria-hidden="true" className="nav-icon">{['⌂', '↓', '▤', '⌕', '⚙'][i]}</span>{v}</button>)}
+      <small>На вашем устройстве<br />Без обязательного аккаунта</small>
     </nav>
-    <main><header><h1>{view}</h1><span className="badge">Offline · local-first</span></header>
-      {error && <div role="alert" className="error">{error.message}{error.code === 'conflict' && <p>Обновление открытого материала заменит несохранённые поля. Сохраните нужный текст перед обновлением.</p>}</div>}
+    <main><header><h1>{view}</h1><span className="badge">Только на устройстве</span></header>
+      {error && <div role="alert" className="error">{error.message}<button onClick={() => { setError(null); void refresh(); }}>Обновить список</button></div>}
       {notice && <p role="status" className="notice">{notice}</p>}
-      {view === 'Главная' && <section><h2>Сохранить материал</h2><form onSubmit={capture}>
-        <label>Название<input required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} /></label>
-        <label>Текст<textarea required={!url.trim()} maxLength={1024 * 1024} value={body} onChange={e => setBody(e.target.value)} /></label>
-        <label>URL (необязательно)<input type="url" maxLength={4096} value={url} onChange={e => setUrl(e.target.value)} placeholder="https://…" /></label>
-        <div className="actions"><button className="primary" disabled={busy}>Сохранить локально</button><button type="button" disabled={busy} onClick={() => void operate(() => api.captureFile({ metadata: metadata(title.trim() || 'Локальный файл') }), true)}>Добавить файл</button></div>
-      </form><p className="hint">Файл копируется в локальное хранилище. URL сохраняется без загрузки страницы.</p></section>}
-      {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту и metadata<input value={query} maxLength={500} onChange={e => setQuery(e.target.value)} /></label><button className="primary">Найти</button></form><p className="hint">Локальный полнотекстовый поиск. Semantic модель пока не подключена.</p></section>}
-      {view === 'Настройки' && <section><h2>Хранение и разрешения</h2><p>По умолчанию всё остаётся на устройстве. Sync и cloud AI пока не подключены. Их разрешения независимы и сами не отправляют данные.</p><p>Выберите Material ниже; его разрешения доступны в открытой карточке.</p><p className="hint">Исходный текст и подтверждённая память — в Markdown. SQLite хранит индекс и состояние. Удаление сохраняет оригиналы.</p></section>}
-      <section aria-label="Список материалов"><h2>{view === 'Память' ? 'Подтверждённые материалы' : view === 'Поиск' ? 'Результаты' : 'Материалы'}</h2>
-        {loading && <p role="status">Загрузка…</p>}
-        {!loading && items.length === 0 && <p className="empty">Пока ничего нет.</p>}
-        <div className="materials">{items.map(m => <button className="card" key={m.id} data-material-id={m.id} onClick={() => void open(m.id)}><strong>{m.metadata.title}</strong><span>{m.kind} · {m.confirmed ? 'Память' : 'Входящие'} · {m.policy.syncAllowed || m.policy.cloudAiAllowed ? 'Разрешения изменены' : 'Только локально'}</span></button>)}</div>
-        <div className="actions">{offset > 0 && <button onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button onClick={() => setOffset(next)}>Следующая страница</button>}</div>
-      </section>
+      {draftFailed && <p role="alert">Черновик пока хранится только в открытом окне. Скопируйте текст перед закрытием приложения.</p>}
+      {view === 'Главная' && <>
+        {!welcome.seen && <section className="welcome"><h2>Место для того, что важно</h2><p>Добавляйте текст, ссылки и файлы. Разбирайте входящие и находите нужное позже. Данные хранятся локально — аккаунт не нужен.</p><button onClick={() => setWelcome({ seen: true })}>Понятно, начнём</button></section>}
+        <section className="capture"><h2>Что вы хотите запомнить?</h2><form onSubmit={capture}>
+          <label>Текст<textarea disabled={busy} required={!draft.url.trim()} maxLength={1024 * 1024} placeholder="Мысль, заметка, фрагмент статьи…" value={draft.body} onChange={e => setDraft({ ...draft, body: e.target.value })} /></label>
+          <label>Ссылка (необязательно)<input disabled={busy} type="url" maxLength={4096} value={draft.url} onChange={e => setDraft({ ...draft, url: e.target.value })} placeholder="https://…" /></label>
+          <label>Название (необязательно)<input disabled={busy} maxLength={200} placeholder="Или оставьте автоматическое" value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} /></label>
+          <div className="actions"><button className="primary" disabled={busy || (!draft.body.trim() && !draft.url.trim())}>{busy ? 'Сохраняем…' : 'Сохранить локально'}</button><button type="button" disabled={busy} onClick={() => void operate(() => api.captureFile({ metadata: metadata(draft.title.trim() || 'Локальный файл') }))}>Добавить файл</button></div>
+        </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
+      </>}
+      {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. До 100 результатов; уточните запрос, если их много. Текст внутри PDF и изображений пока не распознаётся.</p></section>}
+      {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p><h3>Искусственный интеллект</h3><p>Модель пока не подключена. Сохраняйте материалы, добавляйте теги и подтверждайте память вручную.</p><h3>О приложении</h3><p>Vemi Desktop · предварительная версия 0.1</p></section>}
+      {view !== 'Настройки' && <section aria-label="Список материалов" aria-busy={loading}><h2>{view === 'Память' ? 'Сохранено в памяти' : view === 'Поиск' ? 'Результаты' : view === 'Входящие' ? 'Нужно разобрать' : 'Недавние материалы'}</h2>
+        {loading && <p role="status">Загрузка материалов…</p>}
+        {!loading && !listFailed && items.length === 0 && <div className="empty"><p>{empty}</p>{view === 'Память' ? <button onClick={() => navigate('Входящие')}>Разобрать входящие</button> : view !== 'Поиск' && <button onClick={() => navigate('Главная')}>Добавить материал</button>}</div>}
+        <div className="materials">{items.map(m => <button className="card" disabled={busy} key={m.id} data-material-id={m.id} onClick={() => void open(m.id)}><span>{kinds[m.kind]} · {date(m.createdAt)}</span><strong><Highlight text={m.metadata.title} query={view === 'Поиск' ? query : ''} /></strong><span className="excerpt"><Highlight text={excerpt(m, view === 'Поиск' ? query : '')} query={view === 'Поиск' ? query : ''} /></span><span>{[m.metadata.project, m.metadata.category, ...m.metadata.tags.map(t => `#${t}`)].filter(Boolean).join(' · ')}</span><span className="card-action">{m.confirmed ? 'В памяти · Открыть' : 'Ждёт подтверждения · Разобрать →'}</span></button>)}</div>
+        <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
+      </section>}
     </main>
-    {selected && <Detail key={`${selected.id}-${selectionSerial}`} material={selected} api={api} busy={busy} operate={operate} reload={() => void open(selected.id)} report={e => setError(localError(e))} />}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
-}
-function Detail({ material: m, api, busy, operate, reload, report }: {
-  material: MaterialDto; api: VemiApi; busy: boolean;
-  operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
-  reload: () => void; report: (e: unknown) => void;
-}) {
-  const [fields, setFields] = useState(m.metadata);
-  const [tagInput, setTagInput] = useState(m.metadata.tags.join(', '));
-  const [memory, setMemory] = useState(m.confirmed?.text ?? m.body);
-  const [policy, setPolicy] = useState<PolicyDto>(m.policy);
-  const [actionKind, setActionKind] = useState<ActionInput['kind']>('task');
-  const [actionTitle, setActionTitle] = useState('');
-  const [original, setOriginal] = useState<OriginalInfo | null>(null);
-  const mutation = { id: m.id, expectedRevision: m.revision };
-  const field = (key: 'title' | 'category' | 'project', value: string) => setFields(prev => ({ ...prev, [key]: value }));
-  const currentMetadata = { ...fields, tags: tagInput.split(',').map(s => s.trim()).filter(Boolean) };
-  async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
-  async function confirm() {
-    const result = await operate(() => api.confirmMaterial({ ...mutation, text: memory, metadata: currentMetadata, actions: [...m.actions.map(a => ({ kind: a.kind, title: a.title })), ...(actionTitle.trim() ? [{ kind: actionKind, title: actionTitle.trim() }] : [])] }));
-    if (result) setActionTitle('');
-  }
-  return <aside aria-label="Материал"><h2>{m.metadata.title}</h2><p className="hint" data-testid="material-identity">{m.kind} · revision {m.revision}<br />{m.id}</p>
-    <button disabled={busy} onClick={reload}>Обновить данные</button>
-    <h3>Исходник</h3>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Локальный оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre>
-    {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Проверить оригинал</button>{original && <div data-testid="original-info"><p>{original.name} · {original.sizeBytes} bytes</p>{original.preview && <pre>{original.preview}</pre>}</div>}</>}
-    <h3>Metadata</h3><label>Название материала<input maxLength={200} value={fields.title} onChange={e => field('title', e.target.value)} /></label>
-    <label>Категория<input maxLength={100} value={fields.category} onChange={e => field('category', e.target.value)} /></label><label>Проект<input maxLength={100} value={fields.project} onChange={e => field('project', e.target.value)} /></label><label>Теги через запятую<input value={tagInput} onChange={e => setTagInput(e.target.value)} /></label>
-    <button disabled={busy} onClick={() => void operate(() => api.updateMaterial({ ...mutation, metadata: currentMetadata }))}>Сохранить metadata</button>
-    <h3>Подтверждённая память</h3><label>Текст памяти<textarea maxLength={1024 * 1024} value={memory} onChange={e => setMemory(e.target.value)} /></label>
-    {m.actions.map(a => <p key={a.id}>{a.kind}: {a.title}</p>)}
-    <label>Производное действие<select value={actionKind} onChange={e => setActionKind(e.target.value as ActionInput['kind'])}><option value="task">Task</option><option value="event">Event</option><option value="note">Note</option></select></label><label>Название действия (необязательно)<input maxLength={200} value={actionTitle} onChange={e => setActionTitle(e.target.value)} /></label>
-    <button className="primary" disabled={busy} onClick={() => void confirm()}>Подтвердить Memory</button>
-    <h3>Анализ</h3><p className="hint">Локальная модель ещё не подключена. Noop возвращает пустые предложения; ваши исправления сохраняются.</p>{m.analysis.summary && <p>{m.analysis.summary}</p>}<button disabled={busy} onClick={() => void operate(() => api.reanalyzeMaterial(mutation))}>Повторить локальный анализ</button>
-    <h3>Разрешения Material</h3><label className="check"><input type="checkbox" checked={policy.syncAllowed} onChange={e => setPolicy(p => ({ ...p, syncAllowed: e.target.checked }))} />Разрешить sync (будущий этап)</label><label className="check"><input type="checkbox" checked={policy.cloudAiAllowed} onChange={e => setPolicy(p => ({ ...p, cloudAiAllowed: e.target.checked }))} />Разрешить cloud AI (будущий этап)</label><button disabled={busy} onClick={() => void operate(() => api.setStoragePolicy({ ...mutation, policy }))}>Сохранить разрешения</button>
-    <p className="hint">Изменение разрешений не запускает передачу. Cloud AI и sync пока недоступны.</p>
-    <h3>Удаление</h3><p className="hint">Material исчезнет из списков и поиска. Markdown и оригинал останутся в хранилище.</p><button className="danger" disabled={busy} onClick={() => void operate(() => api.deleteMaterial(mutation))}>Удалить Material</button>
-  </aside>;
 }
