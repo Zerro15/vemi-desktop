@@ -541,7 +541,7 @@ impl Vault {
             m.pdf_text_status = vemi_core::model::PdfTextStatus::Pending;
         }
         staged
-            .persist_noclobber(target)
+            .persist_noclobber(target.clone())
             .map_err(|_| DomainError::Storage)?;
         fault("import_move")?;
         atomic_write(

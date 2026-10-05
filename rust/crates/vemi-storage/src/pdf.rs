@@ -23,7 +23,8 @@ pub(crate) fn extract(material: &mut Material, bytes: &[u8]) {
         material.pdf_text_status = PdfTextStatus::Failed;
         return;
     }
-    let page_count = std::panic::catch_unwind(|| document.get_pages().len());
+    let page_count =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| document.get_pages().len()));
     if !matches!(page_count, Ok(count) if count <= MAX_PDF_EXTRACTION_PAGES) {
         material.pdf_text_status = PdfTextStatus::SkippedLarge;
         return;
