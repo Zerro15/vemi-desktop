@@ -2,14 +2,20 @@
 use specta::Types;
 use specta_typescript::Typescript;
 use std::path::PathBuf;
-use vemi_contract::{CommandError, CommandRequest, CommandResponse, MaterialChanged, SyncProgress};
+use vemi_contract::{
+    CommandError, CommandRequest, CommandResponse, MaterialChanged, StorageCommand, StorageFinding,
+    StorageResult, SyncProgress,
+};
 fn main() {
     let types = Types::default()
         .register::<CommandRequest>()
         .register::<CommandResponse>()
         .register::<CommandError>()
         .register::<MaterialChanged>()
-        .register::<SyncProgress>();
+        .register::<SyncProgress>()
+        .register::<StorageCommand>()
+        .register::<StorageFinding>()
+        .register::<StorageResult>();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../bindings");
     std::fs::create_dir_all(&root).expect("bindings directory");
     let check = std::env::args().any(|arg| arg == "--check");

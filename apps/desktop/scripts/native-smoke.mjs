@@ -2,15 +2,16 @@
 import { chromium } from 'playwright';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
 if (process.platform !== 'win32') throw Error('Native smoke requires Windows/WebView2');
 const executable = resolve(process.argv[2] ?? 'src-tauri/target/debug/vemi-desktop.exe');
+const cli = process.argv[3] ? resolve(process.argv[3]) : null;
 const output = resolve(process.env.VEMI_SMOKE_OUTPUT ?? 'native-smoke-output');
 const fixtureRoot = join(output, `fixtures-${randomUUID()}`);
 const vault = join(fixtureRoot, 'vault');
@@ -132,6 +133,36 @@ try {
   }
   await page.screenshot({ path: join(output, 'file.png') });
   await click('Настройки'); await page.screenshot({ path: join(output, 'settings.png') });
+  await click('Проверить хранилище'); await page.getByText('Хранилище в порядке', { exact: true }).waitFor();
+  const marker = join(vault, 'materials', fileIds[0], 'alpha-doctor-check.tmp');
+  await writeFile(marker, 'synthetic diagnostic marker');
+  await click('Проверить хранилище'); await page.getByText('Найдены проблемы', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await rm(marker); await click('Проверить хранилище'); await page.getByText('Хранилище в порядке', { exact: true }).waitFor();
+  evidence.checks.push('live_readonly_storage_health_problem_mapping_without_paths_or_body');
+  assert(cli, 'Pass Windows CLI from the same CI run as argument 3 for backup/restore verification');
+  const backupParent = join(fixtureRoot, 'backup-parent'); await mkdir(backupParent, { recursive: true });
+  const picker = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', resolve('scripts/select-backup-folder.ps1'), '-Folder', backupParent, '-NativeProcessId', String(running.pid)], { windowsHide: true, timeout: 60000 })
+    .then(() => ({ error: null }), error => ({ error }));
+  await click('Создать резервную копию');
+  const pickerResult = await picker; if (pickerResult.error) throw pickerResult.error;
+  evidence.nativeDialog = true;
+  await page.getByText(/создана и проверена/).waitFor();
+  const backupName = (await readdir(backupParent)).find(name => name.startsWith('Vemi backup ')); assert(backupName, 'GUI backup directory created');
+  const backupPath = join(backupParent, backupName);
+  const manifest = JSON.parse(await readFile(join(backupPath, 'backup-manifest.json'), 'utf8'));
+  assert.equal(manifest.backupFormat, 1); assert(manifest.entries.length > 0);
+  for (const entry of manifest.entries) {
+    const bytes = await readFile(join(backupPath, ...entry.path.split('/')));
+    assert.equal(bytes.length, entry.bytes); assert.equal(createHash('sha256').update(bytes).digest('hex'), entry.sha256);
+  }
+  const restored = join(fixtureRoot, 'restored-from-gui-backup');
+  await exec(cli, ['--vault', restored, 'restore', backupPath], { windowsHide: true, timeout: 120000 });
+  await exec(cli, ['--vault', restored, 'doctor', '--json'], { windowsHide: true, timeout: 120000 });
+  for (const entry of manifest.entries.filter(e => e.path.startsWith('materials/') || e.path.startsWith('originals/'))) {
+    assert.deepEqual(await readFile(join(vault, ...entry.path.split('/'))), await readFile(join(restored, ...entry.path.split('/'))));
+  }
+  evidence.checks.push('native_gui_backup_manifest_hashes_cli_restore_index_rebuild_canonical_bytes_match');
   await stop(); evidence.restarts++; await launch();
   await click('Входящие');
   await page.locator(`button[data-material-id="${fileIds[0]}"]`).waitFor();

@@ -122,6 +122,16 @@ fn read_index(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 pub fn doctor(root: &Path) -> Report {
+    doctor_using(root, None)
+}
+
+/// Verify a live Vault using its already-open SQLite handle. No migration,
+/// checkpoint, repair, new connection, or metadata write is performed.
+pub(crate) fn doctor_live(root: &Path, connection: &Connection) -> Report {
+    doctor_using(root, Some(connection))
+}
+
+fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
     let mut report = Report::default();
     if reject_link(root).is_err() || !root.is_dir() {
         report.add(
@@ -171,19 +181,30 @@ pub fn doctor(root: &Path) -> Report {
     }
     let mut canonical = HashMap::new();
     let mut refs = HashSet::new();
-    let known_ids: HashSet<String> = managed(&root, "index.sqlite3")
-        .ok()
-        .and_then(|path| read_index(&path).ok())
-        .and_then(|conn| {
-            conn.prepare("SELECT id FROM materials")
-                .ok()
-                .and_then(|mut q| {
-                    q.query_map([], |r| r.get::<_, String>(0))
-                        .ok()
-                        .and_then(|rows| rows.collect::<rusqlite::Result<HashSet<_>>>().ok())
-                })
-        })
-        .unwrap_or_default();
+    let known_ids: HashSet<String> = if let Some(conn) = live {
+        conn.prepare("SELECT id FROM materials")
+            .ok()
+            .and_then(|mut q| {
+                q.query_map([], |r| r.get::<_, String>(0))
+                    .ok()
+                    .and_then(|rows| rows.collect::<rusqlite::Result<HashSet<_>>>().ok())
+            })
+            .unwrap_or_default()
+    } else {
+        managed(&root, "index.sqlite3")
+            .ok()
+            .and_then(|path| read_index(&path).ok())
+            .and_then(|conn| {
+                conn.prepare("SELECT id FROM materials")
+                    .ok()
+                    .and_then(|mut q| {
+                        q.query_map([], |r| r.get::<_, String>(0))
+                            .ok()
+                            .and_then(|rows| rows.collect::<rusqlite::Result<HashSet<_>>>().ok())
+                    })
+            })
+            .unwrap_or_default()
+    };
     let base = match managed(&root, "materials")
         .and_then(|p| fs::read_dir(p).map_err(|_| vemi_core::error::DomainError::Storage))
     {
@@ -454,10 +475,11 @@ pub fn doctor(root: &Path) -> Report {
             return report;
         }
     }
-    if root
-        .join("index.sqlite3-wal")
-        .metadata()
-        .is_ok_and(|m| m.len() > 0)
+    if live.is_none()
+        && root
+            .join("index.sqlite3-wal")
+            .metadata()
+            .is_ok_and(|m| m.len() > 0)
     {
         report.add("WARNING", "index_busy", None, "WAL содержит изменения: readonly doctor не выполняет checkpoint. Повторите после закрытия writer.");
         return report;
@@ -479,7 +501,13 @@ pub fn doctor(root: &Path) -> Report {
         return report;
     }
     let checked = (|| -> rusqlite::Result<()> {
-        let conn = read_index(&index)?;
+        let owned;
+        let conn = if let Some(connection) = live {
+            connection
+        } else {
+            owned = read_index(&index)?;
+            &owned
+        };
         let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > 1 {
             report.add(

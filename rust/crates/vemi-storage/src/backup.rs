@@ -118,13 +118,26 @@ pub fn backup(root: &Path, destination: &Path) -> Result<Manifest> {
     let root = root.canonicalize().map_err(io)?;
     let _lock = writer_lock(&root)?;
     format::check(&root)?;
-    if !crate::diagnostics::doctor(&root).repairable() {
+    backup_locked(&root, destination, None)
+}
+
+pub(crate) fn backup_locked(
+    root: &Path,
+    destination: &Path,
+    live_index: Option<&rusqlite::Connection>,
+) -> Result<Manifest> {
+    format::check(root)?;
+    let report = live_index.map_or_else(
+        || crate::diagnostics::doctor(root),
+        |connection| crate::diagnostics::doctor_live(root, connection),
+    );
+    if !report.repairable() {
         return Err(DomainError::Corrupt);
     }
-    let dest = new_destination(destination, &root)?;
+    let dest = new_destination(destination, root)?;
     let mut paths = vec![];
-    files(&root, "materials", &mut paths)?;
-    files(&root, "originals", &mut paths)?;
+    files(root, "materials", &mut paths)?;
+    files(root, "originals", &mut paths)?;
     let mut manifest = Manifest {
         backup_format: 1,
         vault_format: 1,
@@ -134,7 +147,7 @@ pub fn backup(root: &Path, destination: &Path) -> Result<Manifest> {
         paths.push("vault.json".into());
     }
     for path in paths {
-        let mut entry = copy_verified(&managed(&root, &path)?, &managed(&dest, &path)?)?;
+        let mut entry = copy_verified(&managed(root, &path)?, &managed(&dest, &path)?)?;
         entry.path = path;
         manifest.entries.push(entry);
     }

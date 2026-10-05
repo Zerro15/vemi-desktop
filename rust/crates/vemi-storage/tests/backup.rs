@@ -215,3 +215,43 @@ fn migration_of_legacy_format_requires_separate_verified_backup() {
     .unwrap();
     assert!(Vault::open(&root).is_err());
 }
+
+#[test]
+fn open_vault_can_be_checked_and_backed_up_without_releasing_writer_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("vault");
+    let v = Vault::open(&root).unwrap();
+    let material = v
+        .capture_text(
+            Metadata {
+                title: "live".into(),
+                ..Default::default()
+            },
+            "active writer backup".into(),
+        )
+        .unwrap();
+    let report = v.diagnose();
+    assert!(
+        report.healthy(),
+        "{:?}",
+        report.findings.iter().map(|f| f.code).collect::<Vec<_>>()
+    );
+    assert!(report.findings.iter().all(|f| f.code != "index_busy"));
+    let target = d.path().join("gui-backup");
+    let manifest = v.backup(&target).unwrap();
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|entry| entry.path == format!("materials/{}/source.md", material.id))
+    );
+    assert!(
+        Vault::repair_index(&root).is_err(),
+        "the active Vault writer lock remains held"
+    );
+    let restored = d.path().join("restored");
+    restore(&target, &restored).unwrap();
+    let copy = Vault::open(&restored).unwrap();
+    assert_eq!(copy.get(material.id).unwrap(), material);
+    assert!(copy.search("active writer backup", 10).unwrap().len() == 1);
+}

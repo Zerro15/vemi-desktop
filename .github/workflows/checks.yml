@@ -36,7 +36,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest'
         with:
           name: generated-types
-          path: bindings/types.generated.ts
+          path: bindings/types.ts
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'
@@ -85,10 +85,13 @@ jobs:
         shell: powershell
         run: |
           node --check scripts/native-smoke.mjs
-          $taskTokens=$null
-          $taskErrors=$null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'scripts/select-fixture.ps1'),[ref]$taskTokens,[ref]$taskErrors) > $null
-          if ($taskErrors.Count) { throw 'Invalid Windows smoke script' }
+          $fixtureTokens=$null
+          $fixtureErrors=$null
+          $backupTokens=$null
+          $backupErrors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'scripts/select-fixture.ps1'),[ref]$fixtureTokens,[ref]$fixtureErrors) > $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'scripts/select-backup-folder.ps1'),[ref]$backupTokens,[ref]$backupErrors) > $null
+          if ($fixtureErrors.Count -or $backupErrors.Count) { throw 'Invalid Windows smoke script' }
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml

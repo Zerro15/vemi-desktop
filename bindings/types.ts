@@ -161,6 +161,21 @@ export type StatusDto = {
 	localAiProvider: string,
 };
 
+export type StorageCommand = "check" | "backup";
+
+export type StorageFinding = {
+	severity: string,
+	category: string,
+};
+
+export type StorageResult = {
+	healthy: boolean,
+	materials: number,
+	findings: StorageFinding[],
+	backupName: string | null,
+	files: number | null,
+};
+
 export type SyncProgress = {
 	state: string,
 	supported: boolean,

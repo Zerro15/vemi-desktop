@@ -358,3 +358,27 @@ pub struct SyncProgress {
     pub state: String,
     pub supported: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageCommand {
+    Check,
+    Backup,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageFinding {
+    pub severity: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageResult {
+    pub healthy: bool,
+    pub materials: u32,
+    pub findings: Vec<StorageFinding>,
+    pub backup_name: Option<String>,
+    pub files: Option<u32>,
+}

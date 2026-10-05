@@ -5,10 +5,12 @@ import type {
   UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest,
   MaterialDto, MaterialPage, PolicySnapshot, StatusDto, OriginalInfo, CommandRequest,
   CommandResponse, CommandError, MaterialChanged,
+  StorageCommand, StorageResult,
 } from '../../../bindings/types';
 export type { MaterialDto, MetadataDto, PolicyDto, ActionInput, CommandError } from '../../../bindings/types';
 
 export interface VemiApi {
+  storage(command: StorageCommand): Promise<StorageResult>;
   captureText(r: CaptureTextRequest): Promise<MaterialDto>;
   captureUrl(r: CaptureUrlRequest): Promise<MaterialDto>;
   captureFile(r: CaptureFileRequest): Promise<MaterialDto>;
@@ -46,7 +48,8 @@ export function localError(error: unknown): CommandError {
 }
 type ResponseData = { [R in CommandResponse as R['type']]: R['data'] };
 export class TauriApi implements VemiApi {
-  constructor(private transport = invoke<CommandResponse>) {}
+  storage(command: StorageCommand) { return this.storageTransport('vemi_storage_command', { command }); }
+  constructor(private transport = invoke<CommandResponse>, private storageTransport = invoke<StorageResult>) {}
   private async call<K extends keyof ResponseData>(request: CommandRequest, type: K): Promise<ResponseData[K]> {
     const response = await this.transport('vemi_command', { request });
     if (response.type !== type) throw { code: 'invalid', message: 'Версия приложения и данных не совпадает.' } satisfies CommandError;

@@ -15,6 +15,7 @@ tauri = { version = "2", features = [] }
 vemi-app = { path = "../../../rust/crates/vemi-app" }
 vemi-runtime = { path = "../../../rust/crates/vemi-runtime" }
 vemi-contract = { path = "../../../rust/crates/vemi-contract" }
+vemi-storage = { path = "../../../rust/crates/vemi-storage" }
 rfd = "0.15"
 
 [features]
