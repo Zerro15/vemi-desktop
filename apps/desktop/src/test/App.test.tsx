@@ -92,6 +92,7 @@ describe('Alpha local desktop UI', () => {
   it('checks local storage and explains a successful backup', async () => {
     const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
     await user.click(screen.getByRole('button', { name: 'Настройки' }));
+    expect(screen.getByText('Vemi Desktop · Alpha · 0.1.0-alpha.1')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Проверить хранилище' }));
     await screen.findByText('Хранилище в порядке');
     expect(screen.getByText(/Материалов: 2/)).toBeTruthy();
