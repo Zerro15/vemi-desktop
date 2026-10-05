@@ -253,10 +253,5 @@ fn open_vault_can_be_checked_and_backed_up_without_releasing_writer_lock() {
     restore(&target, &restored).unwrap();
     let copy = Vault::open(&restored).unwrap();
     assert_eq!(copy.get(material.id).unwrap(), material);
-    assert!(
-        copy.search("active writer backup".into(), 10)
-            .unwrap()
-            .len()
-            == 1
-    );
+    assert!(copy.search("active writer backup", 10).unwrap().len() == 1);
 }
