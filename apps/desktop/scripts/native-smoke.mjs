@@ -134,6 +134,7 @@ try {
   await click('Настройки'); await page.screenshot({ path: join(output, 'settings.png') });
   await stop(); evidence.restarts++; await launch();
   await click('Входящие');
+  await page.locator(`button[data-material-id="${fileIds[0]}"]`).waitFor();
   for (const fileId of fileIds) assert.equal(await page.locator(`button[data-material-id="${fileId}"]`).count(), 1);
   await click('Поиск'); await page.getByLabel('Поиск по тексту, названию и тегам').fill('sample.pdf');
   await page.locator(`button[data-material-id="${fileIds[1]}"]`).waitFor();
