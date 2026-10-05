@@ -28,7 +28,19 @@ export interface VemiApi {
 }
 export function localError(error: unknown): CommandError {
   if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error && typeof error.message === 'string') {
-    return error as CommandError;
+    const messages: Record<CommandError['code'], string> = {
+      not_found: 'Материал не найден. Обновите список.',
+      invalid: 'Не удалось сохранить: проверьте название, ссылку и длину полей. Файлы должны быть не больше 32 МБ.',
+      conflict: 'Материал изменился в другом месте. Ваш черновик сохранён. Загрузите сохранённую версию через «Другие действия».',
+      storage: 'Не удалось прочитать или записать хранилище. Проверьте свободное место и доступ к папке. Черновик сохранён.',
+      corrupt: 'В хранилище найдены повреждённые данные. Не удаляйте исходные файлы; проверьте хранилище в настройках.',
+      missing_original: 'Оригинальный файл сейчас недоступен. Запись о материале сохранена.',
+      permission_denied: 'Нет разрешения на эту операцию. Проверьте доступ к файлу.',
+      not_supported: 'Эта возможность пока недоступна в текущей версии.',
+      cancelled: 'Выбор отменён.',
+    };
+    const code = error.code as CommandError['code'];
+    if (Object.hasOwn(messages, code)) return { code, message: messages[code] };
   }
   return { code: 'storage', message: 'Локальное хранилище недоступно. Запустите Vemi Desktop и повторите операцию.' };
 }

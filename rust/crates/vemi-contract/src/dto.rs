@@ -261,6 +261,8 @@ pub struct ListRequest {
     pub offset: u32,
     pub limit: u32,
     pub memory_only: bool,
+    #[serde(default)]
+    pub inbox_only: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

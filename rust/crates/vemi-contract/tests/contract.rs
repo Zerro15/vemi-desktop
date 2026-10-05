@@ -261,3 +261,26 @@ fn local_request_and_pagination_contract() {
         _ => panic!(),
     };
 }
+
+#[test]
+fn inbox_filters_confirmed_before_pagination() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let pending = capture(&app);
+    for _ in 0..3 {
+        let m = capture(&app);
+        call(
+            &app,
+            json!({"command":"confirm_material","payload":{"id":m.id,"expectedRevision":1,"metadata":meta("Confirmed"),"text":"memory","actions":[]}}),
+        );
+    }
+    let CommandResponse::Materials(page) = call(
+        &app,
+        json!({"command":"list_materials","payload":{"offset":0,"limit":2,"memoryOnly":false,"inboxOnly":true}}),
+    ) else {
+        panic!()
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, pending.id);
+    assert_eq!(page.next_offset, None);
+}

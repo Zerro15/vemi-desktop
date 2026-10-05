@@ -46,7 +46,11 @@ pub fn dispatch(
         CommandRequest::GetMaterial(r) => app.get(id(&r.id)?)?,
         CommandRequest::ListMaterials(r) => {
             // Fetch one page; a full page has a possible next offset (empty next page ends traversal).
-            let items = app.list(r.offset, r.limit, r.memory_only)?;
+            let items = if r.inbox_only {
+                app.inbox(r.offset, r.limit)?
+            } else {
+                app.list(r.offset, r.limit, r.memory_only)?
+            };
             let next_offset = if items.len() == r.limit as usize {
                 r.offset.checked_add(r.limit)
             } else {

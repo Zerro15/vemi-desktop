@@ -35,6 +35,9 @@ impl MaterialRepository for Vault {
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>> {
         Vault::search(self, query, limit)
     }
+    fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
+        self.list_filtered(offset, limit, false, true)
+    }
     fn read_original(&self, id: Id) -> Result<Vec<u8>> {
         Vault::read_original(self, id)
     }

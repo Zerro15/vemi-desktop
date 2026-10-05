@@ -531,15 +531,24 @@ impl Vault {
         inner.read(id)
     }
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
+        self.list_filtered(offset, limit, memory_only, false)
+    }
+    pub(crate) fn list_filtered(
+        &self,
+        offset: u32,
+        limit: u32,
+        memory_only: bool,
+        inbox_only: bool,
+    ) -> Result<Vec<Material>> {
         if limit == 0 || limit > 100 {
             return Err(DomainError::Invalid("Page limit 1–100".into()));
         }
         let inner = self.inner.lock();
         inner.refresh()?;
         let conn = inner.db.lock();
-        let mut stmt=conn.prepare("SELECT snapshot FROM materials WHERE deleted_at IS NULL AND (?1=0 OR confirmed=1) ORDER BY id DESC LIMIT ?2 OFFSET ?3").map_err(sql_error)?;
+        let mut stmt=conn.prepare("SELECT snapshot FROM materials WHERE deleted_at IS NULL AND (?1=0 OR confirmed=1) AND (?4=0 OR confirmed=0) ORDER BY id DESC LIMIT ?2 OFFSET ?3").map_err(sql_error)?;
         let rows = stmt
-            .query_map(params![memory_only, limit, offset], |r| {
+            .query_map(params![memory_only, limit, offset, inbox_only], |r| {
                 r.get::<_, String>(0)
             })
             .map_err(sql_error)?;

@@ -16,7 +16,7 @@ class FakeApi implements VemiApi {
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
   async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'file'; m.originalRef = 'originals/id/source.txt'; m.originalName = 'fixture.txt'; return m; }
   async getMaterial(id: string) { return this.items.find(m => m.id === id)!; }
-  async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed)), nextOffset: null }; }
+  async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
   async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.revision++; return { ...m }; }
@@ -31,78 +31,83 @@ class FakeApi implements VemiApi {
 }
 async function captured() {
   const api = new FakeApi(); const user = userEvent.setup(); const rendered = render(<App api={api} />);
-  await user.type(screen.getByLabelText('Название', { exact: true }), 'Local text');
   await user.type(screen.getByLabelText('Текст', { exact: true }), 'offline needle');
   await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
   await screen.findByRole('complementary', { name: 'Материал' });
   return { api, user, ...rendered };
 }
-describe('local desktop UI', () => {
-  it('preserves unsaved drafts across reanalysis and policy saves using the new revision', async () => {
+describe('Alpha local desktop UI', () => {
+  it('captures with automatic title and confirms memory, excluding it from inbox', async () => {
     const { api, user } = await captured();
-    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Draft title');
-    await user.clear(screen.getByLabelText('Текст памяти')); await user.type(screen.getByLabelText('Текст памяти'), 'Draft memory');
-    await user.type(screen.getByLabelText('Теги через запятую'), 'draft, tags');
-    await user.type(screen.getByLabelText('Название действия (необязательно)'), 'Draft task');
-    await user.click(screen.getByRole('button', { name: 'Повторить локальный анализ' }));
-    await waitFor(() => expect(api.items[0].revision).toBe(2));
-    await user.click(screen.getByLabelText('Разрешить sync (будущий этап)'));
-    await user.click(screen.getByRole('button', { name: 'Сохранить разрешения' }));
-    await waitFor(() => expect(api.items[0].revision).toBe(3));
-    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Draft title');
-    expect((screen.getByLabelText('Текст памяти') as HTMLTextAreaElement).value).toBe('Draft memory');
-    expect((screen.getByLabelText('Теги через запятую') as HTMLInputElement).value).toBe('draft, tags');
-    expect(api.items[0].metadata.title).toBe('Local text');
-    const confirm = vi.spyOn(api, 'confirmMaterial');
-    await user.click(screen.getByRole('button', { name: 'Подтвердить Memory' }));
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ expectedRevision: 3, text: 'Draft memory', actions: [{ kind: 'task', title: 'Draft task' }] }));
-    await waitFor(() => expect((screen.getByLabelText('Название действия (необязательно)') as HTMLInputElement).value).toBe(''));
-    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Discard on explicit reload');
-    await user.click(screen.getByRole('button', { name: 'Обновить данные' }));
-    await waitFor(() => expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Draft title'));
-  });
-  it('captures, edits metadata, confirms memory and preserves it during reanalysis', async () => {
-    const { api, user } = await captured();
-    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Edited');
-    await user.type(screen.getByLabelText('Теги через запятую'), 'one, two');
-    await user.click(screen.getByRole('button', { name: 'Сохранить metadata' }));
-    await waitFor(() => expect(api.items[0].metadata.tags).toEqual(['one', 'two']));
+    expect(api.items[0].metadata.title).toBe('offline needle');
     await user.clear(screen.getByLabelText('Текст памяти')); await user.type(screen.getByLabelText('Текст памяти'), 'user correction');
-    await user.click(screen.getByRole('button', { name: 'Подтвердить Memory' }));
+    await user.type(screen.getByLabelText('Теги через запятую'), 'one, two');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
     await waitFor(() => expect(api.items[0].confirmed?.text).toBe('user correction'));
-    await user.click(screen.getByRole('button', { name: 'Повторить локальный анализ' }));
-    await waitFor(() => expect(api.items[0].analysis.provider).toBe('noop: no model'));
-    expect((screen.getByLabelText('Текст памяти') as HTMLTextAreaElement).value).toBe('user correction');
+    expect(api.items[0].metadata.tags).toEqual(['one', 'two']);
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    await screen.findByText(/Всё разобрано/);
+    await user.click(screen.getByRole('button', { name: 'Память' }));
+    await screen.findByRole('button', { name: /В памяти · Открыть/ });
+    expect(screen.queryByRole('complementary')).toBeNull();
   });
-  it('finds local text and hides soft deleted material', async () => {
-    const { api, user } = await captured(); await user.click(screen.getByRole('button', { name: 'Поиск' }));
-    await user.type(screen.getByLabelText('Поиск по тексту и metadata'), 'needle');
-    await waitFor(() => expect(screen.getByRole('button', { name: /Local text.*text/ })).toBeTruthy());
-    await user.click(screen.getByRole('button', { name: 'Удалить Material' }));
-    await waitFor(() => expect(api.items[0].deletedAt).not.toBeNull()); await screen.findByText('Пока ничего нет.');
-  });
-  it('keeps privacy flags separate and off by default', async () => {
-    const { api, user } = await captured();
-    const sync = screen.getByLabelText('Разрешить sync (будущий этап)') as HTMLInputElement;
-    const cloud = screen.getByLabelText('Разрешить cloud AI (будущий этап)') as HTMLInputElement;
-    expect(sync.checked).toBe(false); expect(cloud.checked).toBe(false);
-    await user.click(sync); await user.click(screen.getByRole('button', { name: 'Сохранить разрешения' }));
-    await waitFor(() => expect(api.items[0].policy.syncAllowed).toBe(true)); expect(api.items[0].policy.cloudAiAllowed).toBe(false);
-  });
-  it('renders selected original without arbitrary path inputs', async () => {
-    const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
-    await user.click(screen.getByRole('button', { name: 'Добавить файл' }));
-    await user.click(await screen.findByRole('button', { name: 'Проверить оригинал' }));
-    await screen.findByText('original fixture'); expect(screen.queryByLabelText('path')).toBeNull();
-  });
-  it('shows missing original error and conflict without discarding unsaved input', async () => {
-    const { api, user } = await captured();
-    api.updateMaterial = vi.fn().mockRejectedValue({ code: 'conflict', message: 'Версия изменилась' });
+  it('persists metadata and memory drafts through closing, navigation and remount', async () => {
+    const { api, user, unmount } = await captured();
     await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Unsaved');
-    await user.click(screen.getByRole('button', { name: 'Сохранить metadata' })); await screen.findByRole('alert');
+    await user.clear(screen.getByLabelText('Текст памяти')); await user.type(screen.getByLabelText('Текст памяти'), 'Draft memory');
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
     expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Unsaved');
+    unmount(); render(<App api={api} />);
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
+    expect((screen.getByLabelText('Текст памяти') as HTMLInputElement).value).toBe('Draft memory');
+    expect(api.items[0].metadata.title).toBe('offline needle');
   });
-  it('cleans up event subscriptions on unmount', async () => {
+  it('retains capture draft after IPC failure and restart', async () => {
+    const api = new FakeApi(); api.captureText = vi.fn().mockRejectedValue({ code: 'storage', message: 'SQLITE_BUSY C:/private' });
+    const user = userEvent.setup(); const { unmount } = render(<App api={api} />);
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'Keep me');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    const error = await screen.findByRole('alert'); expect(error.textContent).not.toContain('SQLITE');
+    unmount(); render(<App api={api} />);
+    expect((screen.getByLabelText('Текст', { exact: true }) as HTMLInputElement).value).toBe('Keep me');
+  });
+  it('keeps the text draft when a file is captured', async () => {
+    const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'separate thought');
+    await user.click(screen.getByRole('button', { name: 'Добавить файл' }));
+    await screen.findByRole('complementary');
+    expect((screen.getByLabelText('Текст', { exact: true }) as HTMLInputElement).value).toBe('separate thought');
+  });
+  it('does not expose mock analysis or future cloud controls', async () => {
+    const { api } = await captured();
+    expect(screen.queryByText(/Noop|revision|UUID/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(api.items[0].policy).toEqual({ syncAllowed: false, cloudAiAllowed: false });
+    expect(screen.getByText(/AI пока не подключён/)).toBeTruthy();
+  });
+  it('preserves a draft on conflict, and requires an explicit discard', async () => {
+    const { api, user } = await captured();
+    api.updateMaterial = vi.fn().mockRejectedValue({ code: 'conflict', message: 'CASMismatch' });
+    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'Unsaved');
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    expect((await screen.findByRole('alert')).textContent).not.toContain('CASMismatch');
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Unsaved');
+    await user.click(screen.getByText('Другие действия'));
+    await user.click(screen.getByRole('button', { name: 'Загрузить сохранённую версию' }));
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Unsaved');
+    await user.click(screen.getByRole('button', { name: 'Заменить черновик' }));
+    await waitFor(() => expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('offline needle'));
+  });
+  it('finds text with keyboard shortcut and meaningful empty results', async () => {
+    const { user } = await captured();
+    await user.keyboard('{Control>}k{/Control}');
+    const search = screen.getByLabelText('Поиск по тексту, названию и тегам');
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    await user.type(search, 'needle'); await screen.findByRole('button', { name: /Ждёт подтверждения/ });
+    await user.clear(search); await user.type(search, 'absent'); await screen.findByText(/Совпадений нет/);
+  });
+  it('cleans up subscriptions', async () => {
     const { api, unmount } = await captured(); unmount(); expect(api.removed).toHaveBeenCalled();
   });
 });

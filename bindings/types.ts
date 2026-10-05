@@ -72,6 +72,7 @@ export type ListRequest = {
 	offset: number,
 	limit: number,
 	memoryOnly: boolean,
+	inboxOnly?: boolean,
 };
 
 export type MaterialChanged = {

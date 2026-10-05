@@ -39,6 +39,9 @@ impl App {
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>> {
         self.repo.search(query, limit)
     }
+    pub fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
+        self.repo.inbox(offset, limit)
+    }
     pub fn update(&self, id: Id, expected: u32, metadata: Metadata) -> Result<Material> {
         metadata.validate()?;
         self.repo.change(id, expected, Change::Metadata(metadata))

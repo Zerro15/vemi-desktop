@@ -59,6 +59,7 @@ pub trait MaterialRepository: Send + Sync {
     fn capture(&self, input: Capture) -> Result<Material>;
     fn get(&self, id: Id) -> Result<Material>;
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>>;
+    fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>>;
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>>;
     fn change(&self, id: Id, expected: u32, change: Change) -> Result<Material>;
     fn read_original(&self, id: Id) -> Result<Vec<u8>>;
