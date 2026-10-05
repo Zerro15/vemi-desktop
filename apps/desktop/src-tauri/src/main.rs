@@ -12,7 +12,7 @@ struct Engine {
     storage: Result<Arc<vemi_storage::Vault>, CommandError>,
 }
 
-fn storage_error(_: vemi_core::error::DomainError) -> CommandError {
+fn storage_error() -> CommandError {
     CommandError {
         code: ErrorCode::Storage,
         message: "Не удалось завершить операцию с локальным хранилищем. Данные не удалены.".into(),
@@ -98,7 +98,7 @@ async fn vemi_storage_command(
                 .and_then(|s| s.to_str())
                 .unwrap_or("Vemi backup")
                 .to_string();
-            let manifest = vault.backup(&destination).map_err(storage_error)?;
+            let manifest = vault.backup(&destination).map_err(|_| storage_error())?;
             Ok(StorageResult {
                 healthy: true,
                 materials: 0,
