@@ -134,10 +134,10 @@ pub(crate) fn backup_locked(
     if !report.repairable() {
         return Err(DomainError::Corrupt);
     }
-    let dest = new_destination(destination, &root)?;
+    let dest = new_destination(destination, root)?;
     let mut paths = vec![];
-    files(&root, "materials", &mut paths)?;
-    files(&root, "originals", &mut paths)?;
+    files(root, "materials", &mut paths)?;
+    files(root, "originals", &mut paths)?;
     let mut manifest = Manifest {
         backup_format: 1,
         vault_format: 1,
@@ -147,7 +147,7 @@ pub(crate) fn backup_locked(
         paths.push("vault.json".into());
     }
     for path in paths {
-        let mut entry = copy_verified(&managed(&root, &path)?, &managed(&dest, &path)?)?;
+        let mut entry = copy_verified(&managed(root, &path)?, &managed(&dest, &path)?)?;
         entry.path = path;
         manifest.entries.push(entry);
     }

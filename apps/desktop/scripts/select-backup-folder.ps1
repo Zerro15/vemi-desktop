@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Folder,[Parameter(Mandatory=$true)][int]$NativeProcessId)
+﻿param([Parameter(Mandatory=$true)][string]$Folder,[Parameter(Mandatory=$true)][int]$NativeProcessId)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
