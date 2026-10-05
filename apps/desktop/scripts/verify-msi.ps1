@@ -15,7 +15,7 @@ $version = Read-MsiProperty 'ProductVersion'
 $productCode = Read-MsiProperty 'ProductCode'
 if ($product -ne 'Vemi Desktop') { throw "Unexpected MSI product: $product" }
 if ($version -notmatch '^0\.1\.0(\.\d+)?$') { throw "Unexpected MSI numeric version: $version" }
-Write-Output "Verified $($msi.Name): $product $version (Alpha 0.1.0-alpha.1)"
+Write-Output "Verified $($msi.Name): $product $version (Alpha 0.1.0-1)"
 
 $install = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList "/i `"$($msi.FullName)`" /qn /norestart" -Wait -PassThru
 if ($install.ExitCode -notin @(0, 3010)) { throw "MSI install failed with exit code $($install.ExitCode)" }

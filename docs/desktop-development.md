@@ -21,10 +21,11 @@ No-bundle build создаёт executable, без installer/updater. Debug porta
 `npm exec tauri build -- --debug --no-bundle -- --locked`.
 
 ## Windows Alpha installer
-Windows CI выпускает MSI artifact для версии `0.1.0-alpha.1`; скачайте его из успешного
+Windows CI выпускает MSI artifact для версии `0.1.0-1`; скачайте его из успешного
 workflow run `Checks` и запустите установщик. Runtime не требует Rust, Node.js, Python или
 MSVC. Для webview нужен Microsoft Edge WebView2 Runtime; Tauri installer использует
 bootstrapper и может скачать runtime, если он ещё не установлен.
+Числовой prerelease `-1` нужен формату MSI; интерфейс явно помечает эту сборку как Alpha.
 
 Alpha MSI пока не подписан сертификатом. Windows SmartScreen может показать предупреждение
 об издателе; это ожидаемо для неподписанной сборки. Не отключайте SmartScreen глобально.
