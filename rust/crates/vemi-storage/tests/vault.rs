@@ -60,7 +60,7 @@ fn pdf_with_stream(stream: &str) -> Vec<u8> {
     let xref = pdf.len();
     write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", offsets.len()).unwrap();
     for offset in offsets.iter().skip(1) {
-        write!(pdf, "{offset:010} 00000 n \n").unwrap();
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
     }
     write!(
         pdf,
