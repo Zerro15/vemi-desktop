@@ -19,10 +19,33 @@ await mkdir(fixtureRoot, { recursive: true });
 const original = join(fixtureRoot, 'small.txt');
 await writeFile(original, 'offline original fixture');
 const token = `offline-${randomUUID().slice(0, 8)}`;
+const pdfNeedle = `NativePdfNeedle${randomUUID().replaceAll('-', '')}`;
 const title = `Material ${token}`;
 const editedTitle = `Edited ${token}`;
 const exec = promisify(execFile);
 const evidence = { checks: [], externalRequests: [], restarts: 0, nativeDialog: false, mockBackend: false };
+function pdfWithText(text) {
+  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  const parts = [Buffer.from('%PDF-1.4\n')]; const offsets = [0];
+  let length = parts[0].length;
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(length);
+    const part = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
+    parts.push(part); length += part.length;
+  }
+  const xref = length;
+  let tail = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) tail += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  tail += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.concat([...parts, Buffer.from(tail)]);
+}
 let running;
 let browser;
 let page;
@@ -119,7 +142,7 @@ try {
   const urlId = await materialId();
   assert((await readFile(join(vault, `materials/${urlId}/source.md`), 'utf8')).includes('https://example.com/article'));
   const fileIds = [];
-  for (const [name, content] of [['small.txt', 'offline original fixture'], ['sample.pdf', '%PDF-1.4\n% fixture: original bytes preserved, no text extraction\n%%EOF'], ['pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')]]) {
+  for (const [name, content] of [['small.txt', 'offline original fixture'], ['sample.pdf', pdfWithText(pdfNeedle)], ['pixel.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')]]) {
     const path = join(fixtureRoot, name); await writeFile(path, content);
     await click('Главная');
     await page.getByLabel('Название (необязательно)').fill(`${name} ${token}`);
@@ -129,6 +152,7 @@ try {
     const db = new DatabaseSync(join(vault, 'index.sqlite3'), { readOnly: true });
     const snapshot = JSON.parse(db.prepare('SELECT snapshot FROM materials WHERE id=?').get(fileId).snapshot); db.close();
     assert.equal(snapshot.kind, name.endsWith('.pdf') ? 'pdf' : name.endsWith('.png') ? 'image' : 'file');
+    if (name.endsWith('.pdf')) assert.equal(snapshot.pdfTextStatus, 'extracted');
     assert.deepEqual(await readFile(join(vault, snapshot.originalRef)), await readFile(path));
   }
   await page.screenshot({ path: join(output, 'file.png') });
@@ -169,7 +193,9 @@ try {
   for (const fileId of fileIds) assert.equal(await page.locator(`button[data-material-id="${fileId}"]`).count(), 1);
   await click('Поиск'); await page.getByLabel('Поиск по тексту, названию и тегам').fill('sample.pdf');
   await page.locator(`button[data-material-id="${fileIds[1]}"]`).waitFor();
-  evidence.checks.push('url_pdf_image_file_native_dialog_copies_restart_pdf_metadata_search');
+  await page.getByLabel('Поиск по тексту, названию и тегам').fill(pdfNeedle);
+  await page.locator(`button[data-material-id="${fileIds[1]}"]`).waitFor();
+  evidence.checks.push('local_pdf_text_searches_after_restart_without_changing_original');
   await page.getByLabel('Поиск по тексту, названию и тегам').fill(token);
   await page.locator(`button[data-material-id="${id}"]`).click();
   await page.getByText('Другие действия', { exact: true }).click();

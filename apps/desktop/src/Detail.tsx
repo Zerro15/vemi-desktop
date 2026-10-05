@@ -20,6 +20,12 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   useEffect(() => { heading.current?.focus(); }, []);
   const mutation = { id: m.id, expectedRevision: draft.revision };
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
+  const pdfTextStatus = {
+    not_applicable: '', pending: 'Текст PDF ещё не обработан.', extracted: 'Текст PDF добавлен в локальный поиск.',
+    no_text: 'В PDF не найден текстовый слой. Сканированные страницы без OCR не ищутся.',
+    skipped_large: 'PDF слишком велик для локального извлечения текста; оригинал сохранён.',
+    failed: 'Не удалось извлечь текст PDF; оригинал сохранён.',
+  }[m.pdfTextStatus];
   async function save(confirm = false) {
     const result = await operate(() => confirm
       ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: [...m.actions.map(a => ({ kind: a.kind, title: a.title })), ...(draft.actionTitle.trim() ? [{ kind: draft.actionKind, title: draft.actionTitle.trim() }] : [])] })
@@ -41,6 +47,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     <button className="close-detail" onClick={close}>Закрыть карточку</button>
     <p className="eyebrow">{kinds[m.kind]} · {date(m.createdAt)} · На устройстве</p>
     <h2 ref={heading} tabIndex={-1}>{m.metadata.title}</h2>
+    {m.kind === 'pdf' && <p role="status" className="hint">{pdfTextStatus}</p>}
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>

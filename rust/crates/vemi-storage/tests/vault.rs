@@ -2,7 +2,7 @@ use std::fs;
 use tempfile::TempDir;
 use vemi_core::{
     error::DomainError,
-    model::{MaterialKind, Memory, Metadata, Policy},
+    model::{MaterialKind, Memory, Metadata, PdfTextStatus, Policy},
 };
 use vemi_storage::Vault;
 #[cfg(windows)]
@@ -36,6 +36,58 @@ fn vault() -> (TempDir, Vault) {
 }
 fn source(d: &TempDir, id: impl std::fmt::Display) -> std::path::PathBuf {
     d.path().join(format!("materials/{id}/source.md"))
+}
+
+fn pdf_with_content(content: &str) -> Vec<u8> {
+    pdf_with_stream(&format!("BT /F1 12 Tf 72 720 Td ({content}) Tj ET"))
+}
+
+fn pdf_with_stream(stream: &str) -> Vec<u8> {
+    use std::io::Write;
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        write!(pdf, "{} 0 obj\n{}\nendobj\n", index + 1, object).unwrap();
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", offsets.len()).unwrap();
+    for offset in offsets.iter().skip(1) {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        offsets.len()
+    )
+    .unwrap();
+    pdf
+}
+
+fn encrypted_pdf(bytes: &[u8]) -> Vec<u8> {
+    let mut document = lopdf::Document::load_mem(bytes).unwrap();
+    let file_id = lopdf::Object::String(vec![0; 16], lopdf::StringFormat::Hexadecimal);
+    document
+        .trailer
+        .set("ID", lopdf::Object::Array(vec![file_id.clone(), file_id]));
+    let encryption = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V1 {
+        document: &document,
+        owner_password: "owner",
+        user_password: "locked",
+        permissions: lopdf::Permissions::COPYABLE | lopdf::Permissions::PRINTABLE,
+    })
+    .unwrap();
+    document.encrypt(&encryption).unwrap();
+    let mut encrypted = Vec::new();
+    document.save_to(&mut encrypted).unwrap();
+    encrypted
 }
 
 #[test]
@@ -133,6 +185,74 @@ fn file_import_copy_collision_safe_and_persists() {
     let v = Vault::open(d.path()).unwrap();
     assert_eq!(v.read_original(a.id).unwrap(), b"%PDF-1.7\nsmall fixture");
     assert!(d.path().join(a.original_ref.unwrap()).is_file());
+}
+
+#[test]
+fn text_pdf_is_searchable_after_restart_and_original_is_unchanged() {
+    let (d, v) = vault();
+    let original_dir = tempfile::tempdir().unwrap();
+    let path = original_dir.path().join("searchable.pdf");
+    let bytes = pdf_with_content("VemiUniquePdfNeedle");
+    fs::write(&path, &bytes).unwrap();
+
+    let material = v.capture_file(meta("Searchable PDF"), &path).unwrap();
+    assert_eq!(material.kind, MaterialKind::Pdf);
+    assert_eq!(material.pdf_text_status, PdfTextStatus::Extracted);
+    assert!(material.extracted_text.contains("VemiUniquePdfNeedle"));
+    assert!(
+        material.body.is_empty(),
+        "derived PDF text must not replace user text"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(v.read_original(material.id).unwrap(), bytes);
+
+    drop(v);
+    let reopened = Vault::open(d.path()).unwrap();
+    assert_eq!(
+        reopened.search("VemiUniquePdfNeedle", 10).unwrap()[0].id,
+        material.id
+    );
+    assert!(reopened.diagnose().healthy());
+    assert_eq!(
+        reopened.get(material.id).unwrap().extracted_text,
+        material.extracted_text
+    );
+}
+
+#[test]
+fn pdf_extraction_errors_scans_and_size_limits_do_not_prevent_local_save() {
+    let (_d, v) = vault();
+    let original_dir = tempfile::tempdir().unwrap();
+    let mut cases = vec![
+        (
+            "corrupt.pdf",
+            b"%PDF-1.4\ncorrupt fixture".to_vec(),
+            PdfTextStatus::Failed,
+        ),
+        (
+            "scan.pdf",
+            pdf_with_stream("q 1 0 0 1 0 0 cm Q"),
+            PdfTextStatus::NoText,
+        ),
+        (
+            "encrypted.pdf",
+            encrypted_pdf(&pdf_with_content("secret text")),
+            PdfTextStatus::Failed,
+        ),
+    ];
+    let mut oversized = b"%PDF-1.4\n".to_vec();
+    oversized.resize(8 * 1024 * 1024 + 1, b' ');
+    cases.push(("oversized.pdf", oversized, PdfTextStatus::SkippedLarge));
+
+    for (name, bytes, expected) in cases {
+        let path = original_dir.path().join(name);
+        fs::write(&path, &bytes).unwrap();
+        let material = v.capture_file(meta(name), &path).unwrap();
+        assert_eq!(material.pdf_text_status, expected, "{name}");
+        assert!(material.extracted_text.is_empty(), "{name}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+        assert_eq!(v.read_original(material.id).unwrap(), bytes, "{name}");
+    }
 }
 #[test]
 fn binary_not_stored_in_sqlite() {

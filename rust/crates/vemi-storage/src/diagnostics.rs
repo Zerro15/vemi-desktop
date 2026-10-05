@@ -584,9 +584,10 @@ fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
             for (id, title, body, metadata) in fts_rows {
                 if let Some(m) = canonical.get(&id) {
                     let expected_body = format!(
-                        "{}\n{}",
+                        "{}\n{}\n{}",
                         m.body,
-                        m.confirmed.as_ref().map(|v| v.text.as_str()).unwrap_or("")
+                        m.confirmed.as_ref().map(|v| v.text.as_str()).unwrap_or(""),
+                        m.extracted_text
                     );
                     let expected_metadata = format!(
                         "{} {} {}",

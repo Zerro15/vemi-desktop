@@ -89,6 +89,7 @@ export type MaterialDto = {
 	deletedAt: string | null,
 	metadata: MetadataDto,
 	body: string,
+	pdfTextStatus: PdfTextStatusDto,
 	url: string | null,
 	originalRef: string | null,
 	originalName: string | null,
@@ -130,6 +131,8 @@ export type OriginalInfo = {
 	sizeBytes: number,
 	preview: string | null,
 };
+
+export type PdfTextStatusDto = "not_applicable" | "pending" | "extracted" | "no_text" | "skipped_large" | "failed";
 
 export type PolicyDto = {
 	syncAllowed: boolean,
