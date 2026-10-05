@@ -133,6 +133,16 @@ pub enum SyncStateDto {
     Dirty,
     Synced,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfTextStatusDto {
+    NotApplicable,
+    Pending,
+    Extracted,
+    NoText,
+    SkippedLarge,
+    Failed,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialDto {
@@ -144,6 +154,7 @@ pub struct MaterialDto {
     pub deleted_at: Option<String>,
     pub metadata: MetadataDto,
     pub body: String,
+    pub pdf_text_status: PdfTextStatusDto,
     pub url: Option<String>,
     pub original_ref: Option<String>,
     pub original_name: Option<String>,
@@ -171,6 +182,14 @@ impl From<model::Material> for MaterialDto {
             deleted_at: v.deleted_at.map(|t| t.to_rfc3339()),
             metadata: v.metadata.into(),
             body: v.body,
+            pdf_text_status: match v.pdf_text_status {
+                model::PdfTextStatus::NotApplicable => PdfTextStatusDto::NotApplicable,
+                model::PdfTextStatus::Pending => PdfTextStatusDto::Pending,
+                model::PdfTextStatus::Extracted => PdfTextStatusDto::Extracted,
+                model::PdfTextStatus::NoText => PdfTextStatusDto::NoText,
+                model::PdfTextStatus::SkippedLarge => PdfTextStatusDto::SkippedLarge,
+                model::PdfTextStatus::Failed => PdfTextStatusDto::Failed,
+            },
             url: v.url,
             original_ref: v.original_ref,
             original_name: v.original_name,

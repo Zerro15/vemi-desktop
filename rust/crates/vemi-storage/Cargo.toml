@@ -17,6 +17,8 @@ tempfile.workspace = true
 fs2 = "0.4"
 sha2 = "0.10"
 uuid.workspace = true
+pdf-extract = "0.12.1"
+lopdf = "0.42"
 
 [dev-dependencies]
 tempfile.workspace = true

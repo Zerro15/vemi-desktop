@@ -121,6 +121,11 @@ pub(crate) fn parse_document(text: &str) -> Result<Material> {
         .ok_or(DomainError::Corrupt)?;
     let (header, body) = text.split_once("\n---\n").ok_or(DomainError::Corrupt)?;
     let mut material: Material = serde_json::from_str(header).map_err(|_| DomainError::Corrupt)?;
+    if material.kind == MaterialKind::Pdf
+        && material.pdf_text_status == vemi_core::model::PdfTextStatus::NotApplicable
+    {
+        material.pdf_text_status = vemi_core::model::PdfTextStatus::Pending;
+    }
     material.body = body.into();
     material.validate().map_err(|_| DomainError::Corrupt)?;
     Ok(material)
@@ -214,7 +219,7 @@ impl Inner {
                     .execute(params![
                         id,
                         m.metadata.title,
-                        format!("{}\n{memory}", m.body),
+                        format!("{}\n{memory}\n{}", m.body, m.extracted_text),
                         meta
                     ])
                     .map_err(sql_error)?;
@@ -272,16 +277,37 @@ impl Inner {
             let mut m = self.read(id)?;
             fault("parse")?;
             seen.insert(id.to_string());
+            let parsed = m.clone();
+            if m.kind == MaterialKind::Pdf
+                && m.pdf_text_status == vemi_core::model::PdfTextStatus::Pending
+            {
+                let original = managed(
+                    &self.root,
+                    m.original_ref
+                        .as_deref()
+                        .ok_or(DomainError::MissingOriginal)?,
+                )?;
+                crate::pdf::extract_file(&mut m, &original);
+            }
             let source = m.clone();
+            let mut derived_only = false;
             if let Some(old) = known.get(&name) {
                 let previous: Material =
                     serde_json::from_str(old).map_err(|_| DomainError::Corrupt)?;
+                let mut without_pdf_derivative = m.clone();
+                without_pdf_derivative.extracted_text = previous.extracted_text.clone();
+                without_pdf_derivative.pdf_text_status = previous.pdf_text_status;
+                derived_only = without_pdf_derivative == previous;
                 if m != previous && m.revision <= previous.revision {
                     m.revision = previous.revision;
-                    m.bump(Utc::now())?;
+                    if derived_only {
+                        m.updated_at = previous.updated_at;
+                    } else {
+                        m.bump(Utc::now())?;
+                    }
                 }
             }
-            if m != source {
+            if m != parsed || (m != source && !derived_only) {
                 normalize_sources.push(m.clone());
             }
             snapshots.push(m);
@@ -511,6 +537,9 @@ impl Vault {
         } else {
             MaterialKind::File
         };
+        if m.kind == MaterialKind::Pdf {
+            m.pdf_text_status = vemi_core::model::PdfTextStatus::Pending;
+        }
         staged
             .persist_noclobber(target)
             .map_err(|_| DomainError::Storage)?;
@@ -535,6 +564,9 @@ impl Vault {
                 })
                 .collect(),
         );
+        if m.kind == MaterialKind::Pdf {
+            crate::pdf::extract_file(&mut m, &target);
+        }
         m.validate()?;
         inner.save(&m, "capture_file")?;
         Ok(m)

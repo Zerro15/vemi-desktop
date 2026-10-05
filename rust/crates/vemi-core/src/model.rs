@@ -19,6 +19,18 @@ pub enum MaterialKind {
     File,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfTextStatus {
+    #[default]
+    NotApplicable,
+    Pending,
+    Extracted,
+    NoText,
+    SkippedLarge,
+    Failed,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Metadata {
@@ -132,6 +144,10 @@ pub struct Material {
     pub metadata: Metadata,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub extracted_text: String,
+    #[serde(default)]
+    pub pdf_text_status: PdfTextStatus,
     pub url: Option<String>,
     pub original_ref: Option<String>,
     pub original_name: Option<String>,
@@ -154,6 +170,12 @@ impl Material {
             deleted_at: None,
             metadata,
             body: String::new(),
+            extracted_text: String::new(),
+            pdf_text_status: if kind == MaterialKind::Pdf {
+                PdfTextStatus::Pending
+            } else {
+                PdfTextStatus::NotApplicable
+            },
             url: None,
             original_ref: None,
             original_name: None,
@@ -171,6 +193,18 @@ impl Material {
             || self.revision == 0
             || self.body.len() > MAX_TEXT
             || self.body.contains('\0')
+            || self.extracted_text.len() > MAX_TEXT
+            || self.extracted_text.contains('\0')
+            || (self.kind != MaterialKind::Pdf
+                && (!self.extracted_text.is_empty()
+                    || self.pdf_text_status != PdfTextStatus::NotApplicable))
+            || (self.kind == MaterialKind::Pdf
+                && self.pdf_text_status == PdfTextStatus::NotApplicable)
+            || (self.kind == MaterialKind::Pdf
+                && ((self.pdf_text_status == PdfTextStatus::Extracted
+                    && self.extracted_text.trim().is_empty())
+                    || (self.pdf_text_status != PdfTextStatus::Extracted
+                        && !self.extracted_text.is_empty())))
             || self.updated_at < self.created_at
             || self.deleted_at.is_some_and(|d| d < self.created_at)
             || self.analysis.summary.len() > MAX_TEXT

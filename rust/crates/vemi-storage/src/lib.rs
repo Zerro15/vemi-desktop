@@ -4,6 +4,7 @@ pub mod db;
 pub mod diagnostics;
 mod format;
 mod generator;
+mod pdf;
 mod recovery;
 mod vault;
 pub use generator::generate_fixture;

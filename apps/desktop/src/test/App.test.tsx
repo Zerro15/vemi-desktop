@@ -5,7 +5,7 @@ import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
 import type { CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
 function fixture(r: CaptureTextRequest): MaterialDto {
-  return { id: '00000000-0000-7000-8000-000000000001', kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, url: null, originalRef: null, originalName: null, analysis: { provider: '', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
+  return { id: '00000000-0000-7000-8000-000000000001', kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, pdfTextStatus: 'not_applicable', url: null, originalRef: null, originalName: null, analysis: { provider: '', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
 }
 // UI-only test double. Native smoke separately exercises real IPC/Rust/files/SQLite.
 class FakeApi implements VemiApi {
@@ -17,7 +17,7 @@ class FakeApi implements VemiApi {
   changed: () => void = () => {};
   async captureText(r: CaptureTextRequest) { const m = fixture(r); this.items.push(m); return m; }
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
-  async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'file'; m.originalRef = 'originals/id/source.txt'; m.originalName = 'fixture.txt'; return m; }
+  async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'pdf'; m.pdfTextStatus = 'no_text'; m.originalRef = 'originals/id/source.pdf'; m.originalName = 'fixture.pdf'; return m; }
   async getMaterial(id: string) { return this.items.find(m => m.id === id)!; }
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
@@ -80,6 +80,7 @@ describe('Alpha local desktop UI', () => {
     await user.type(screen.getByLabelText('Текст', { exact: true }), 'separate thought');
     await user.click(screen.getByRole('button', { name: 'Добавить файл' }));
     await screen.findByRole('complementary');
+    expect(screen.getByText(/Сканированные страницы без OCR не ищутся/)).toBeTruthy();
     expect((screen.getByLabelText('Текст', { exact: true }) as HTMLInputElement).value).toBe('separate thought');
   });
   it('does not expose mock analysis or future cloud controls', async () => {
