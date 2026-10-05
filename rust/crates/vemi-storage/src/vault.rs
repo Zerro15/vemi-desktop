@@ -336,6 +336,20 @@ impl AuditLog for Inner {
     }
 }
 impl Vault {
+    /// Read-only health check on the open DB connection; never repairs/checkpoints.
+    pub fn diagnose(&self) -> crate::diagnostics::Report {
+        let inner = self.inner.lock();
+        let connection = inner.db.lock();
+        crate::diagnostics::doctor_live(&inner.root, &connection)
+    }
+
+    /// Create a canonical backup while this Vault's exclusive writer lock remains held.
+    pub fn backup(&self, destination: &Path) -> Result<crate::backup::Manifest> {
+        let inner = self.inner.lock();
+        let connection = inner.db.lock();
+        crate::backup::backup_locked(&inner.root, destination, Some(&connection))
+    }
+
     /// Explicit safe cache rebuild; old DB/sidecars remain in a recovery directory.
     pub fn repair_index(root: &Path) -> Result<()> {
         reject_link(root)?;

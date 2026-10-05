@@ -9,6 +9,9 @@ function fixture(r: CaptureTextRequest): MaterialDto {
 }
 // UI-only test double. Native smoke separately exercises real IPC/Rust/files/SQLite.
 class FakeApi implements VemiApi {
+  async storage(command: 'check' | 'backup') { return command === 'check'
+    ? { healthy: true, materials: 2, findings: [], backupName: null, files: null }
+    : { healthy: true, materials: 0, findings: [], backupName: 'Vemi backup test', files: 3 }; }
   items: MaterialDto[] = [];
   removed = vi.fn();
   changed: () => void = () => {};
@@ -85,6 +88,16 @@ describe('Alpha local desktop UI', () => {
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(api.items[0].policy).toEqual({ syncAllowed: false, cloudAiAllowed: false });
     expect(screen.getByText(/AI пока не подключён/)).toBeTruthy();
+  });
+  it('checks local storage and explains a successful backup', async () => {
+    const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Настройки' }));
+    await user.click(screen.getByRole('button', { name: 'Проверить хранилище' }));
+    await screen.findByText('Хранилище в порядке');
+    expect(screen.getByText(/Материалов: 2/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Создать резервную копию' }));
+    await screen.findByText(/создана и проверена/);
+    expect(screen.queryByText(/index\.sqlite|Vemi backup .*\\/)).toBeNull();
   });
   it('preserves a draft on conflict, and requires an explicit discard', async () => {
     const { api, user } = await captured();

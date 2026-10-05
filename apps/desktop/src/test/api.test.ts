@@ -8,6 +8,12 @@ describe('Tauri transport', () => {
     expect(transport).toHaveBeenCalledWith('vemi_command', { request: { command: 'status' } });
     await expect(api.getMaterial('uuid')).rejects.toMatchObject({ code: 'invalid' });
   });
+  it('routes storage maintenance through the dedicated native command', async () => {
+    const transport = vi.fn();
+    const api = new TauriApi(vi.fn(), transport as never);
+    await api.storage('check');
+    expect(transport).toHaveBeenCalledWith('vemi_storage_command', { command: 'check' });
+  });
   it('does not expose unexpected runtime messages or paths', () => {
     expect(localError('C:/private/secret/file').message).not.toContain('private');
     expect(localError({ code: 'conflict', message: 'Перезагрузите данные' }).code).toBe('conflict');

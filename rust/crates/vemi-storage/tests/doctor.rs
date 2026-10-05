@@ -33,6 +33,48 @@ fn doctor_is_read_only_even_with_active_writer() {
     assert!(Vault::repair_index(d.path()).is_err());
     drop(v);
 }
+
+#[test]
+fn live_doctor_checks_active_wal_without_checkpointing_or_writing() {
+    let (d, material) = fixture();
+    let vault = Vault::open(d.path()).unwrap();
+    let source = d
+        .path()
+        .join(format!("materials/{}/source.md", material.id));
+    let source_before = fs::read(&source).unwrap();
+    let db_before = fs::read(d.path().join("index.sqlite3")).unwrap();
+    let report = vault.diagnose();
+    assert!(
+        report.healthy(),
+        "{:?}",
+        report.findings.iter().map(|f| f.code).collect::<Vec<_>>()
+    );
+    assert!(report.findings.iter().all(|f| f.code != "index_busy"));
+    assert_eq!(source_before, fs::read(&source).unwrap());
+    assert_eq!(db_before, fs::read(d.path().join("index.sqlite3")).unwrap());
+    let marker = d
+        .path()
+        .join(format!("materials/{}/check.tmp", material.id));
+    fs::write(&marker, "synthetic marker").unwrap();
+    let report = vault.diagnose();
+    assert!(report.healthy());
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "extra_source_file")
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"synthetic marker");
+    assert_eq!(source_before, fs::read(source).unwrap());
+    fs::remove_file(marker).unwrap();
+    assert!(
+        vault
+            .diagnose()
+            .findings
+            .iter()
+            .all(|f| f.code == "healthy")
+    );
+}
 #[test]
 fn doctor_marks_unknown_incomplete_capture_quarantined_and_preserves_it() {
     let (d, _) = fixture();

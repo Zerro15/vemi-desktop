@@ -118,7 +118,20 @@ pub fn backup(root: &Path, destination: &Path) -> Result<Manifest> {
     let root = root.canonicalize().map_err(io)?;
     let _lock = writer_lock(&root)?;
     format::check(&root)?;
-    if !crate::diagnostics::doctor(&root).repairable() {
+    backup_locked(&root, destination, None)
+}
+
+pub(crate) fn backup_locked(
+    root: &Path,
+    destination: &Path,
+    live_index: Option<&rusqlite::Connection>,
+) -> Result<Manifest> {
+    format::check(root)?;
+    let report = live_index.map_or_else(
+        || crate::diagnostics::doctor(root),
+        |connection| crate::diagnostics::doctor_live(root, connection),
+    );
+    if !report.repairable() {
         return Err(DomainError::Corrupt);
     }
     let dest = new_destination(destination, &root)?;

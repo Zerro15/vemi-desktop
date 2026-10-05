@@ -40,6 +40,13 @@ Search ограничен 100 results в foundation. Provider labels честн�
 `error` → CommandError. `sync:progress` → SyncProgress зарезервирован; fake progress не emit.
 Подписки снимаются при unmount. Ошибки не включают SQL или абсолютные пользовательские paths.
 
+Storage operations are separate typed commands. `check` uses the existing open Vault and
+SQLite connection for a read-only doctor pass; it does not repair or checkpoint the index.
+The UI receives only grouped safe categories and a material count. `backup` opens a native
+folder picker, then calls the existing Rust backup implementation while the Vault writer
+lock remains held. The destination is a new timestamped folder; source files are checksummed
+and verified before the manifest is published. The UI never receives filesystem paths.
+
 ## Alpha UI
 `inboxOnly` (optional false) фильтрует неподтверждённые материалы до pagination.
 UI хранит capture/edit drafts локально в WebView; revision черновика сохраняется для CAS.

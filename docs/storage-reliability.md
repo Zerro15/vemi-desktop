@@ -74,7 +74,9 @@ i5-1135G7, 16 GiB RAM; page cache не сбрасывался, поэтому co
 уже проиндексированного Vault, а не холодное чтение диска. На 10k полный reindex занимает
 31.7 s, SQLite rebuild — 31.2 s; на 1k — 281 ms и 234 ms. Initial indexing synthetic 100k
 не завершился за 30 минут (около 0.9 GiB canonical files, WAL около 297 MiB); 100k timing
-не заявляется. Это подтверждённый scale blocker перед Alpha для больших Vault.
+не заявляется. 100k не является блокером Desktop Alpha; это отдельная scalability-задача
+после product readiness. Для Alpha оценивается удобство обычного Vault, включая 10k
+материалы на Windows.
 
 Batch rebuild повторно использует подготовленные SQLite statements и загруженные snapshots.
 Incremental reconcile отсутствует: на обычном открытии Vemi проверяет каждый source, чтобы
