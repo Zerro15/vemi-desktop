@@ -19,13 +19,17 @@ while([DateTime]::UtcNow -lt $deadline -and $null -eq $dialog) {
   if($null -eq $dialog) { Start-Sleep -Milliseconds 200 }
 }
 if($null -eq $dialog) { throw 'Native backup folder picker did not appear' }
-$dialog.SetFocus()
+$elements=$dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+$folderInput=$null
+foreach($element in $elements) { if($element.Current.AutomationId -eq '1152' -and $element.Current.ClassName -eq 'Edit') { $folderInput=$element; break } }
+if($null -eq $folderInput) {
+  $elements | ForEach-Object { [pscustomobject]@{Id=$_.Current.AutomationId;Name=$_.Current.Name;Class=$_.Current.ClassName;Type=$_.Current.ControlType.ProgrammaticName} } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Folder '.dialog-inventory.json') -Encoding UTF8
+  throw 'Native folder picker path field not found; control inventory saved in the destination parent'
+}
 $shell=New-Object -ComObject WScript.Shell
-$shell.SendKeys('^l')
+[void]$shell.AppActivate($NativeProcessId)
 Start-Sleep -Milliseconds 200
-$shell.SendKeys($Folder)
-$shell.SendKeys('{ENTER}')
-Start-Sleep -Milliseconds 500
+[VemiFolderDialogNative]::SendMessage([IntPtr]$folderInput.Current.NativeWindowHandle,0x000C,[IntPtr]::Zero,$Folder) > $null
 $buttons=$dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
 $choose=$null
 foreach($button in $buttons) {
