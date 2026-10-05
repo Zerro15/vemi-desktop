@@ -73,6 +73,10 @@ fn pdf_with_stream(stream: &str) -> Vec<u8> {
 
 fn encrypted_pdf(bytes: &[u8]) -> Vec<u8> {
     let mut document = lopdf::Document::load_mem(bytes).unwrap();
+    let file_id = lopdf::Object::String(vec![0; 16], lopdf::StringFormat::Hexadecimal);
+    document
+        .trailer
+        .set("ID", lopdf::Object::Array(vec![file_id.clone(), file_id]));
     let encryption = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V1 {
         document: &document,
         owner_password: "owner",
