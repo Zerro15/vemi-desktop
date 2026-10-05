@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
+import packageInfo from '../package.json';
 import { localError, type VemiApi, type MaterialDto, type MetadataDto, type CommandError } from './api';
 import type { StorageResult } from '../../../bindings/types';
 import { useDraft } from './drafts';
@@ -137,7 +138,7 @@ export function App({ api }: { api: VemiApi }) {
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>
         {storageError && <p role="alert" className="error">{storageError}</p>}
         {storage && !storage.backupName && <div role="status" className={storage.healthy ? 'storage-ok' : 'error'}><strong>{storage.healthy ? 'Хранилище в порядке' : 'Найдены проблемы'}</strong><p>Проверено материалов: {storage.materials}.</p>{storage.findings.map((f, i) => <p key={i}>{f.severity === 'ERROR' ? '⚠' : '•'} {f.category}</p>)}</div>}
-        <h3>Искусственный интеллект</h3><p>Модель пока не подключена. Сохраняйте материалы, добавляйте теги и подтверждайте память вручную.</p><h3>О приложении</h3><p>Vemi Desktop · предварительная версия 0.1</p></section>}
+        <h3>Искусственный интеллект</h3><p>Модель пока не подключена. Сохраняйте материалы, добавляйте теги и подтверждайте память вручную.</p><h3>О приложении</h3><p>Vemi Desktop · Alpha · {packageInfo.version}</p></section>}
       {view !== 'Настройки' && <section aria-label="Список материалов" aria-busy={loading}><h2>{view === 'Память' ? 'Сохранено в памяти' : view === 'Поиск' ? 'Результаты' : view === 'Входящие' ? 'Нужно разобрать' : 'Недавние материалы'}</h2>
         {loading && <p role="status">Загрузка материалов…</p>}
         {!loading && !listFailed && items.length === 0 && <div className="empty"><p>{empty}</p>{view === 'Память' ? <button onClick={() => navigate('Входящие')}>Разобрать входящие</button> : view !== 'Поиск' && <button onClick={() => navigate('Главная')}>Добавить материал</button>}</div>}
