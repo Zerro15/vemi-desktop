@@ -20,11 +20,21 @@ Write-Output "Verified $($msi.Name): $product $version (Alpha 0.1.0-1)"
 $install = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList "/i `"$($msi.FullName)`" /qn /norestart" -Wait -PassThru
 if ($install.ExitCode -notin @(0, 3010)) { throw "MSI install failed with exit code $($install.ExitCode)" }
 try {
-  $location = $installer.ProductInfo($productCode, 'InstallLocation')
+  $location = $null
+  try { $location = $installer.ProductInfo($productCode, 'InstallLocation') } catch { }
   if (-not $location -or -not (Test-Path -LiteralPath $location)) {
-    $keys = @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$productCode", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$productCode")
-    foreach ($key in $keys) {
-      if (Test-Path $key) { $location = (Get-ItemProperty $key).InstallLocation; if ($location) { break } }
+    $roots = @(
+      'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+      'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+      'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    )
+    foreach ($root in $roots) {
+      if (-not (Test-Path $root)) { continue }
+      $entry = Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } |
+        Where-Object { $_.DisplayName -eq 'Vemi Desktop' -and $_.InstallLocation } |
+        Select-Object -First 1
+      if ($entry) { $location = $entry.InstallLocation; break }
     }
   }
   if (-not $location -or -not (Test-Path -LiteralPath $location)) { throw 'Installed MSI location was not registered' }
