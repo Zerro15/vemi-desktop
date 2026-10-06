@@ -71,6 +71,19 @@ pub enum AnalysisLocation {
 }
 pub trait AnalysisProvider: Send + Sync {
     fn location(&self) -> AnalysisLocation;
+    /// Honest provider label shown to the user (must not claim model quality).
+    fn label(&self) -> &'static str {
+        match self.location() {
+            AnalysisLocation::Local => "local: unknown provider",
+            AnalysisLocation::Cloud => "cloud: unknown provider",
+        }
+    }
+    /// Whether this provider should run automatically right after capture.
+    /// Default `false`: analysis is only on explicit request. Deterministic local rules
+    /// opt in so suggestions appear without a manual step.
+    fn analyzes_on_capture(&self) -> bool {
+        false
+    }
     fn analyze(&self, material: &Material) -> Result<Analysis>;
 }
 pub struct SyncReceipt {
