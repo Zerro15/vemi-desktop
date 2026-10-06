@@ -157,43 +157,53 @@ fn dispatch(app: &App, vault: &Path, tokens: &[String]) -> Result<()> {
             let manifest = vemi_storage::backup::backup(vault, Path::new(destination))?;
             println!("бэкап: {} файлов", manifest.entries.len());
         }
-        "capture-text" | "capture-url" | "capture-file" => {
-            // Альтернативная форма: одноимённые команды верхнего уровня.
-            dispatch_capture_flat(app, tokens)?
-        }
         other => println!("неизвестная команда: {other} (см. help)"),
     }
     Ok(())
 }
 
+/// `capture` повторяет поведение приложения: весь текст идёт в `body`, а название
+/// выводится автоматически (первая строка) или задаётся через `--title`.
 fn dispatch_capture(app: &App, tokens: &[String]) -> Result<()> {
     let kind = tokens.get(1).map(String::as_str).unwrap_or("");
+    let args: Vec<String> = tokens.iter().skip(2).cloned().collect();
+    let (title_override, positional) = split_title_flag(&args);
     match kind {
         "text" => {
-            let title = require(tokens.get(2), "нужен заголовок")?;
-            let body = tokens.get(3..).unwrap_or(&[]).join(" ");
+            let body = positional.join(" ").trim().to_string();
+            if body.is_empty() {
+                return Err(DomainError::Invalid("нужен текст".into()));
+            }
+            let title = title_override.unwrap_or_else(|| auto_title(&body));
             let m = app.capture(Capture::Text {
-                metadata: meta(title),
+                metadata: meta(&title),
                 body,
             })?;
             print!("{}", render_material(&m));
         }
         "url" => {
-            let title = require(tokens.get(2), "нужен заголовок")?;
-            let url = require(tokens.get(3), "нужен URL")?;
-            let body = tokens.get(4..).unwrap_or(&[]).join(" ");
+            let url = positional
+                .first()
+                .ok_or_else(|| DomainError::Invalid("нужен URL".into()))?
+                .clone();
+            let body = positional.get(1..).unwrap_or(&[]).join(" ");
+            let title = title_override
+                .unwrap_or_else(|| auto_title(if body.trim().is_empty() { &url } else { &body }));
             let m = app.capture(Capture::Url {
-                metadata: meta(title),
-                url: url.to_string(),
+                metadata: meta(&title),
+                url,
                 body,
             })?;
             print!("{}", render_material(&m));
         }
         "file" => {
-            let title = require(tokens.get(2), "нужен заголовок")?;
-            let path = require(tokens.get(3), "нужен путь к файлу")?;
+            let path = positional
+                .first()
+                .ok_or_else(|| DomainError::Invalid("нужен путь к файлу".into()))?
+                .clone();
+            let title = title_override.unwrap_or_else(|| "Локальный файл".to_string());
             let m = app.capture(Capture::File {
-                metadata: meta(title),
+                metadata: meta(&title),
                 path: path.into(),
             })?;
             print!("{}", render_material(&m));
@@ -203,43 +213,34 @@ fn dispatch_capture(app: &App, tokens: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn dispatch_capture_flat(app: &App, tokens: &[String]) -> Result<()> {
-    let title = require(tokens.get(1), "нужен заголовок")?;
-    match tokens[0].as_str() {
-        "capture-text" => {
-            let body = tokens.get(2..).unwrap_or(&[]).join(" ");
-            print!(
-                "{}",
-                render_material(&app.capture(Capture::Text {
-                    metadata: meta(title),
-                    body
-                })?)
-            );
+/// Отделяет `--title "…"` от позиционных аргументов (название необязательно, как в UI).
+fn split_title_flag(args: &[String]) -> (Option<String>, Vec<String>) {
+    let mut title = None;
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--title"
+            && let Some(value) = args.get(i + 1)
+        {
+            title = Some(value.clone());
+            i += 2;
+            continue;
         }
-        "capture-url" => {
-            let url = require(tokens.get(2), "нужен URL")?;
-            let body = tokens.get(3..).unwrap_or(&[]).join(" ");
-            print!(
-                "{}",
-                render_material(&app.capture(Capture::Url {
-                    metadata: meta(title),
-                    url: url.to_string(),
-                    body
-                })?)
-            );
-        }
-        _ => {
-            let path = require(tokens.get(2), "нужен путь к файлу")?;
-            print!(
-                "{}",
-                render_material(&app.capture(Capture::File {
-                    metadata: meta(title),
-                    path: path.into()
-                })?)
-            );
-        }
+        positional.push(args[i].clone());
+        i += 1;
     }
-    Ok(())
+    (title, positional)
+}
+
+/// Первая строка текста (до 200 символов) — повторяет автоматическое название в UI.
+fn auto_title(text: &str) -> String {
+    text.trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn dispatch_confirm(app: &App, tokens: &[String]) -> Result<()> {
@@ -318,9 +319,9 @@ fn print_help() {
   list [--inbox|--memory]         список материалов
   show <id>                       карточка материала: анализ, предложения, память, действия
   search <запрос...>              поиск по тексту
-  capture text <заголовок> <текст...>
-  capture url  <заголовок> <url> [текст...]
-  capture file <заголовок> <путь>
+  capture text \"<текст...>\" [--title \"Название\"]
+  capture url  \"<url>\" [\"<текст...>\"] [--title \"Название\"]
+  capture file \"<путь>\" [--title \"Название\"]
   analyze <id>                    извлечь/обновить анализ (правила, локально)
   confirm <id> [текст...] [--accept]   подтвердить в памяти; --accept добавит предложенные действия
   update <id> <заголовок...>      изменить заголовок
@@ -332,7 +333,7 @@ fn print_help() {
   backup <назначение>             резервная копия Vault
   help | quit
 
-Совет: строки в кавычках сохраняются целиком, напр. capture text \"Планёрка\" \"обсудить релиз\""
+Совет: строки в кавычках сохраняются целиком, напр. capture text \"скинь отчёт до пятницы\".\nНазвание выводится автоматически из текста (как в UI); своё — через --title."
     );
 }
 
@@ -554,5 +555,27 @@ mod tests {
             tokenize("list --inbox"),
             vec!["list".to_string(), "--inbox".to_string()]
         );
+    }
+
+    #[test]
+    fn title_flag_is_separated_from_positional_args() {
+        let args = vec![
+            "скинь отчёт".to_string(),
+            "--title".to_string(),
+            "Отчёты".to_string(),
+        ];
+        let (title, positional) = split_title_flag(&args);
+        assert_eq!(title.as_deref(), Some("Отчёты"));
+        assert_eq!(positional, vec!["скинь отчёт".to_string()]);
+    }
+
+    #[test]
+    fn auto_title_is_first_line_capped() {
+        assert_eq!(
+            auto_title("Встреча завтра в 5\nвторая строка"),
+            "Встреча завтра в 5"
+        );
+        assert_eq!(auto_title("  \n строка "), "строка");
+        assert_eq!(auto_title(&"я".repeat(500)).chars().count(), 200);
     }
 }
