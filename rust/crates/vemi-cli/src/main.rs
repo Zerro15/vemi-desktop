@@ -1,4 +1,11 @@
-//! Small offline developer CLI, based on M0 CLI/use-case architecture.
+//! Developer CLI for Vemi Desktop.
+//!
+//! - No subcommand → interactive shell (`shell::run`) to work with the app without UI.
+//! - A subcommand → one-shot action printing JSON (for scripts/automation).
+//!
+//! Dev-only tool; it goes through the same `vemi-app`/`vemi-storage` boundary as the app.
+mod shell;
+
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, time::Instant};
 use vemi_core::{error::Result, id::Id, model::Metadata, ports::Capture};
@@ -6,11 +13,14 @@ use vemi_core::{error::Result, id::Id, model::Metadata, ports::Capture};
 struct Args {
     #[arg(long)]
     vault: PathBuf,
+    /// Omit for the interactive shell.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Interactive shell (same as running without a subcommand).
+    Shell,
     Backup {
         destination: PathBuf,
     },
@@ -82,58 +92,58 @@ fn meta(title: String) -> Metadata {
         ..Default::default()
     }
 }
-fn run(args: Args) -> Result<serde_json::Value> {
-    match &args.command {
+fn run_one_shot(vault: PathBuf, command: Command) -> Result<serde_json::Value> {
+    match &command {
         Command::Benchmark {
             count,
             seed,
             output,
         } => {
-            let ids = vemi_storage::generate_fixture(&args.vault, *count, *seed)?;
+            let ids = vemi_storage::generate_fixture(&vault, *count, *seed)?;
             let mut timings = serde_json::Map::new();
             let start = Instant::now();
-            drop(vemi_storage::Vault::open(&args.vault)?);
+            drop(vemi_storage::Vault::open(&vault)?);
             timings.insert(
                 "fixtureIndexMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: fixture indexed");
             let start = Instant::now();
-            let vault = vemi_storage::Vault::open(&args.vault)?;
+            let vault_handle = vemi_storage::Vault::open(&vault)?;
             timings.insert(
                 "coldOpenMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: cold open complete");
             let start = Instant::now();
-            vault.reindex()?;
+            vault_handle.reindex()?;
             timings.insert(
                 "fullReindexMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: full reindex complete");
             let start = Instant::now();
-            let _ = vault.search("fixture", 10)?;
+            let _ = vault_handle.search("fixture", 10)?;
             timings.insert(
                 "ftsSearchMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: FTS search complete");
             let start = Instant::now();
-            let _ = vault.list(0, 20, false)?;
+            let _ = vault_handle.list(0, 20, false)?;
             timings.insert(
                 "listFirstPageMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: first page complete");
             let start = Instant::now();
-            let _ = vault.get(ids[0])?;
+            let _ = vault_handle.get(ids[0])?;
             timings.insert(
                 "getMaterialMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             let start = Instant::now();
-            let created = vault.capture_text(
+            let created = vault_handle.capture_text(
                 meta("Benchmark update".into()),
                 "synthetic benchmark fixture".into(),
             )?;
@@ -142,7 +152,7 @@ fn run(args: Args) -> Result<serde_json::Value> {
                 serde_json::json!(start.elapsed().as_millis()),
             );
             let start = Instant::now();
-            let changed = vault.update_metadata(
+            let changed = vault_handle.update_metadata(
                 created.id,
                 created.revision,
                 meta("Benchmark updated".into()),
@@ -152,28 +162,28 @@ fn run(args: Args) -> Result<serde_json::Value> {
                 serde_json::json!(start.elapsed().as_millis()),
             );
             let start = Instant::now();
-            let _ = vault.soft_delete(changed.id, changed.revision)?;
+            let _ = vault_handle.soft_delete(changed.id, changed.revision)?;
             timings.insert(
                 "softDeleteMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
-            drop(vault);
+            drop(vault_handle);
             let start = Instant::now();
-            let doctor = vemi_storage::diagnostics::doctor(&args.vault);
+            let doctor = vemi_storage::diagnostics::doctor(&vault);
             timings.insert(
                 "doctorMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
             );
             eprintln!("benchmark: doctor complete");
             for name in ["index.sqlite3", "index.sqlite3-wal", "index.sqlite3-shm"] {
-                match fs::remove_file(args.vault.join(name)) {
+                match fs::remove_file(vault.join(name)) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(_) => return Err(vemi_core::error::DomainError::Storage),
                 }
             }
             let start = Instant::now();
-            let rebuilt = vemi_storage::Vault::open(&args.vault)?;
+            let rebuilt = vemi_storage::Vault::open(&vault)?;
             timings.insert(
                 "sqliteRebuildMs".into(),
                 serde_json::json!(start.elapsed().as_millis()),
@@ -202,25 +212,25 @@ fn run(args: Args) -> Result<serde_json::Value> {
             return Ok(report);
         }
         Command::Backup { destination } => {
-            return serde_json::to_value(vemi_storage::backup::backup(&args.vault, destination)?)
+            return serde_json::to_value(vemi_storage::backup::backup(&vault, destination)?)
                 .map_err(|_| vemi_core::error::DomainError::Corrupt);
         }
         Command::Restore { backup } => {
-            vemi_storage::backup::restore(backup, &args.vault)?;
+            vemi_storage::backup::restore(backup, &vault)?;
             return Ok(serde_json::json!({"restored":true}));
         }
         Command::MigrateFormat { backup } => {
-            vemi_storage::backup::migrate_legacy(&args.vault, backup)?;
+            vemi_storage::backup::migrate_legacy(&vault, backup)?;
             return Ok(serde_json::json!({"vaultFormat":1}));
         }
         _ => {}
     }
-    if let Command::Doctor { repair, json } = args.command {
-        if repair {
-            vemi_storage::Vault::repair_index(&args.vault)?;
+    if let Command::Doctor { repair, json } = &command {
+        if *repair {
+            vemi_storage::Vault::repair_index(&vault)?;
         }
-        let report = vemi_storage::diagnostics::doctor(&args.vault);
-        if json {
+        let report = vemi_storage::diagnostics::doctor(&vault);
+        if *json {
             return serde_json::to_value(report)
                 .map_err(|_| vemi_core::error::DomainError::Corrupt);
         }
@@ -239,9 +249,10 @@ fn run(args: Args) -> Result<serde_json::Value> {
         }
         return Ok(serde_json::Value::Null);
     }
-    let app = vemi_runtime::open(args.vault)?;
-    let value = match args.command {
-        Command::Doctor { .. }
+    let app = vemi_runtime::open(vault)?;
+    let value = match command {
+        Command::Shell
+        | Command::Doctor { .. }
         | Command::Backup { .. }
         | Command::Restore { .. }
         | Command::MigrateFormat { .. }
@@ -287,7 +298,13 @@ fn run(args: Args) -> Result<serde_json::Value> {
     value.map_err(|_| vemi_core::error::DomainError::Corrupt)
 }
 fn main() {
-    match run(Args::parse()) {
+    let args = Args::parse();
+    let vault = args.vault.clone();
+    let result = match args.command {
+        None | Some(Command::Shell) => shell::run(&vault).map(|()| serde_json::Value::Null),
+        Some(command) => run_one_shot(vault, command),
+    };
+    match result {
         Ok(value) if !value.is_null() => println!("{value}"),
         Ok(_) => {}
         Err(error) => {
