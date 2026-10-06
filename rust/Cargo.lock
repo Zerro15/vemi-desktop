@@ -1360,6 +1360,7 @@ dependencies = [
  "clap",
  "serde_json",
  "tempfile",
+ "vemi-app",
  "vemi-core",
  "vemi-runtime",
  "vemi-storage",
