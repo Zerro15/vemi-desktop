@@ -15,7 +15,7 @@ Issue → понять задачу → branch от актуального main 
 4. В PR укажите Issue, изменённые части, команды и реальные результаты.
 5. Исправьте замечания review; после merge закройте Issue с кратким подтверждением.
 
-Для помощи ChatGPT/Codex передайте Issue, repository и branch; попросите сначала читать
+Для помощи AI-инструментом (ChatGPT/Codex/Claude/Copilot/Cursor) передайте Issue, repository и branch; попросите сначала читать
 START_HERE.md и AGENTS.md, не расширять scope, выполнить проверки и перечислить файлы.
 Label codex-task или human-task сам по себе не поручает Codex реализацию.
 
@@ -56,3 +56,34 @@ SQLite/storage, app/use-cases, contract/bindings, tests/CLI. Указывать 
 Не переносить Task/Event/Note, Telegram/Google/relay или другую доменную логику
 автоматически. Нужны решение в design Issue и прямое поручение Богдана.
 Для #1–#4 Богдан дал это поручение 2026-10-02; решения записаны в architecture.md.
+
+## Авторство и AI-инструменты
+
+AI-ассистент — инструмент, а не автор commit. Это правило одинаково для ChatGPT, Codex,
+Claude, Copilot, Cursor и других агентов.
+
+Перед первым commit в новой branch/worktree проверить:
+
+```bash
+git config --get user.name
+git config --get user.email
+```
+
+Для работы Богдана / `Zerro15`, если repo-local identity отсутствует или неверна:
+
+```bash
+git config user.name "Bogdan"
+git config user.email "115889923+Zerro15@users.noreply.github.com"
+```
+
+Не менять `--global` конфиг без прямой просьбы. Для другого участника сохранять его
+собственные `user.name` / `user.email`; никогда автоматически не подменять их на Богдана.
+Если identity отсутствует или непонятно, кто отвечает за изменение, остановиться до commit
+и уточнить у человека.
+
+Не добавлять AI-attribution вроде `Co-authored-by: ChatGPT`, `Co-authored-by: Codex`,
+`Generated-by: ...` или аналогичные trailers. Настоящих человеческих соавторов и
+историческое авторство не стирать. Bot-native review/comment/check может оставаться от bot:
+не имитировать человека через API. Для code/docs commits предпочитать обычный
+`git commit` + `git push` с human identity, если API записал бы автором bot/service account.
+
