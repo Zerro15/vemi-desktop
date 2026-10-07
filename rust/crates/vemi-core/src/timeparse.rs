@@ -65,6 +65,14 @@ pub struct TimeMatch {
     pub resolved: Option<DateTime<Utc>>,
     /// Raw source text (for evidence).
     pub raw: String,
+    /// Indices of the tokens (into [`tokenize_pairs`] output) that form the time
+    /// expression, including the marker that introduces it («в», «к», «до», «на»).
+    /// Used to strip the time from a derived action title.
+    pub consumed: Vec<usize>,
+    /// Whether the time is anchored to something concrete — an hour, a weekday, a
+    /// calendar date, a weekend or a relative offset — rather than only a relative
+    /// day («сегодня», «завтра», «послезавтра»).
+    pub specific: bool,
 }
 
 /// Parse context.
@@ -90,7 +98,7 @@ pub fn parse(text: &str, ctx: &ParseContext) -> Option<TimeMatch> {
     let today = now.date_naive();
     let raw = text.trim().to_string();
 
-    if let Some(dt) = find_relative_offset(&toks, now) {
+    if let Some((dt, consumed)) = find_relative_offset(&toks, now) {
         return Some(TimeMatch {
             date: Some(dt.date_naive()),
             period: None,
@@ -101,22 +109,59 @@ pub fn parse(text: &str, ctx: &ParseContext) -> Option<TimeMatch> {
             alternatives: vec![],
             resolved: Some(dt),
             raw,
+            consumed,
+            specific: true,
         });
     }
 
-    let date = find_explicit_date(&toks, today)
-        .or_else(|| find_relative_day(&toks, today))
-        .or_else(|| find_weekday_date(&toks, today));
-    let period = find_weekend(&toks, today);
-    let (time, time_explicit) = match find_time(&toks) {
-        Some((t, explicit)) => (Some(t), explicit),
-        None => (None, false),
+    let explicit = find_explicit_date(&toks, today);
+    let relative = if explicit.is_none() {
+        find_relative_day(&toks, today)
+    } else {
+        None
     };
+    let weekday = if explicit.is_none() && relative.is_none() {
+        find_weekday_date(&toks, today)
+    } else {
+        None
+    };
+    let date = explicit
+        .as_ref()
+        .map(|(d, _)| *d)
+        .or_else(|| relative.as_ref().map(|(d, _)| *d))
+        .or_else(|| weekday.as_ref().map(|(d, _)| *d));
+    let period = find_weekend(&toks, today);
+    let time = find_time(&toks);
     let daypart = find_daypart(&toks);
 
     if date.is_none() && period.is_none() && time.is_none() && daypart.is_none() {
         return None;
     }
+
+    let mut consumed: Vec<usize> = Vec::new();
+    for indices in [
+        explicit.as_ref().map(|(_, i)| i.clone()),
+        relative.as_ref().map(|(_, i)| vec![*i]),
+        weekday.as_ref().map(|(_, i)| vec![*i]),
+        period.as_ref().map(|(_, i)| vec![*i]),
+        time.as_ref().map(|(_, _, i)| i.clone()),
+        daypart.as_ref().map(|(_, i)| vec![*i]),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        consumed.extend(indices);
+    }
+    // The marker that introduces the expression belongs to it too: «в четверг»,
+    // «до пятницы», «на выходных». «через …» is already captured as a whole.
+    let markers: Vec<usize> = consumed
+        .iter()
+        .filter(|&&j| j > 0 && matches!(toks[j - 1].as_str(), "в" | "к" | "до" | "на"))
+        .map(|&j| j - 1)
+        .collect();
+    consumed.extend(markers);
+    consumed.sort_unstable();
+    consumed.dedup();
 
     let kind = if toks.iter().any(|t| t == "до" || t == "к") {
         MatchKind::Deadline
@@ -124,22 +169,40 @@ pub fn parse(text: &str, ctx: &ParseContext) -> Option<TimeMatch> {
         MatchKind::At
     };
 
-    let (resolved, ambiguous, alternatives) = match (date, time) {
-        (Some(d), Some(t)) => resolve(d, t.hour(), t.minute(), daypart, time_explicit, now),
-        (None, Some(t)) => resolve(today, t.hour(), t.minute(), daypart, time_explicit, now),
+    let (time_value, time_explicit) = match time {
+        Some((t, explicit, _)) => (Some(t), explicit),
+        None => (None, false),
+    };
+    let daypart_value = daypart.map(|(d, _)| d);
+
+    let (resolved, ambiguous, alternatives) = match (date, time_value) {
+        (Some(d), Some(t)) => resolve(d, t.hour(), t.minute(), daypart_value, time_explicit, now),
+        (None, Some(t)) => resolve(
+            today,
+            t.hour(),
+            t.minute(),
+            daypart_value,
+            time_explicit,
+            now,
+        ),
         _ => (None, false, vec![]),
     };
 
+    let specific =
+        time_value.is_some() || period.is_some() || explicit.is_some() || weekday.is_some();
+
     Some(TimeMatch {
         date,
-        period,
-        time,
-        daypart,
+        period: period.map(|(p, _)| p),
+        time: time_value,
+        daypart: daypart_value,
         kind,
         ambiguous,
         alternatives,
         resolved,
         raw,
+        consumed,
+        specific,
     })
 }
 
@@ -150,16 +213,26 @@ pub fn parse_at(text: &str, now: DateTime<Utc>) -> Option<TimeMatch> {
 
 // --- Tokenization ----------------------------------------------------------
 
-fn tokenize(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split_whitespace()
+/// Split text into `(original, normalized)` tokens using the same rules as [`parse`].
+///
+/// The normalized token (lowercase) is used for matching; the original preserves the
+/// author's case so a derived title can be shown as written.
+pub fn tokenize_pairs(text: &str) -> Vec<(String, String)> {
+    text.split_whitespace()
         .map(|w| {
-            w.trim_matches(|c: char| {
+            let trimmed = w.trim_matches(|c: char| {
                 !c.is_alphanumeric() && c != '.' && c != ':' && c != '/' && c != '-'
-            })
-            .to_string()
+            });
+            (trimmed.to_string(), trimmed.to_lowercase())
         })
-        .filter(|w| !w.is_empty())
+        .filter(|(original, _)| !original.is_empty())
+        .collect()
+}
+
+fn tokenize(text: &str) -> Vec<String> {
+    tokenize_pairs(text)
+        .into_iter()
+        .map(|(_, normalized)| normalized)
         .collect()
 }
 
@@ -344,85 +417,89 @@ fn next_weekday(from: NaiveDate, wd: Weekday) -> NaiveDate {
     from + Duration::days((tgt - cur).rem_euclid(7))
 }
 
-fn day_number_before(toks: &[String], month_idx: usize) -> Option<u32> {
+/// Day number written before a month, with how many tokens it occupies (`1` or `2`).
+fn day_number_before(toks: &[String], month_idx: usize) -> Option<(u32, usize)> {
     let prev = strip_ord_suffix(&toks[month_idx - 1]);
     if is_digits(prev) {
         let d: u32 = prev.parse().ok()?;
-        return (1..=31).contains(&d).then_some(d);
+        return (1..=31).contains(&d).then_some((d, 1));
     }
     let unit = ordinal_gen(prev).or_else(|| ordinal_nom(prev))?;
     if month_idx >= 2
         && let Some(tens) = tens_word(strip_ord_suffix(&toks[month_idx - 2]))
     {
         let v = tens + unit;
-        return (1..=31).contains(&v).then_some(v);
+        return (1..=31).contains(&v).then_some((v, 2));
     }
-    (1..=31).contains(&unit).then_some(unit)
+    (1..=31).contains(&unit).then_some((unit, 1))
 }
 
-fn find_explicit_date(toks: &[String], today: NaiveDate) -> Option<NaiveDate> {
+fn find_explicit_date(toks: &[String], today: NaiveDate) -> Option<(NaiveDate, Vec<usize>)> {
     for (i, t) in toks.iter().enumerate() {
         if let Some(d) = parse_dmy(t, today.year()) {
-            return Some(d);
+            return Some((d, vec![i]));
         }
         if let Some(m) = month_gen(t)
             && i > 0
-            && let Some(day) = day_number_before(toks, i)
+            && let Some((day, before)) = day_number_before(toks, i)
             && let Some(d) = NaiveDate::from_ymd_opt(today.year(), m, day)
         {
-            return Some(if d < today {
+            let mut indices = vec![i - 1, i];
+            if before == 2 {
+                indices.push(i - 2);
+            }
+            let d = if d < today {
                 NaiveDate::from_ymd_opt(today.year() + 1, m, day).unwrap_or(d)
             } else {
                 d
-            });
+            };
+            return Some((d, indices));
         }
     }
     None
 }
 
-fn find_relative_day(toks: &[String], today: NaiveDate) -> Option<NaiveDate> {
-    if toks.iter().any(|t| t == "послезавтра") {
-        return Some(today + Duration::days(2));
-    }
-    if toks.iter().any(|t| t == "завтра") {
-        return Some(today + Duration::days(1));
-    }
-    if toks.iter().any(|t| t == "сегодня") {
-        return Some(today);
+fn find_relative_day(toks: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> {
+    for (word, days) in [("послезавтра", 2), ("завтра", 1), ("сегодня", 0)]
+    {
+        if let Some(i) = toks.iter().position(|t| t == word) {
+            return Some((today + Duration::days(days), i));
+        }
     }
     None
 }
 
-fn find_weekday_date(toks: &[String], today: NaiveDate) -> Option<NaiveDate> {
+fn find_weekday_date(toks: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> {
     toks.iter()
-        .find_map(|t| weekday_of(t))
-        .map(|wd| next_weekday(today, wd))
+        .enumerate()
+        .find_map(|(i, t)| weekday_of(t).map(|wd| (next_weekday(today, wd), i)))
 }
 
-fn find_weekend(toks: &[String], today: NaiveDate) -> Option<DateRange> {
-    let has = toks
+fn find_weekend(toks: &[String], today: NaiveDate) -> Option<(DateRange, usize)> {
+    let i = toks
         .iter()
-        .any(|t| t == "выходных" || t == "выходные" || t == "выходной");
-    has.then(|| {
-        let sat = next_weekday(today, Weekday::Sat);
+        .position(|t| t == "выходных" || t == "выходные" || t == "выходной")?;
+    let sat = next_weekday(today, Weekday::Sat);
+    Some((
         DateRange {
             start: sat,
             end: sat + Duration::days(1),
-        }
-    })
+        },
+        i,
+    ))
 }
 
-fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
+fn find_time(toks: &[String]) -> Option<(NaiveTime, bool, Vec<usize>)> {
     for (i, t) in toks.iter().enumerate() {
         if let Some((h, m)) = parse_hhmm(t) {
-            return NaiveTime::from_hms_opt(h, m, 0).map(|tm| (tm, true));
+            return NaiveTime::from_hms_opt(h, m, 0).map(|tm| (tm, true, vec![i]));
         }
         // «полдень»/«полночь» — unambiguous points.
         if t == "полдень" {
-            return NaiveTime::from_hms_opt(12, 0, 0).map(|tm| (tm, true));
+            return NaiveTime::from_hms_opt(12, 0, 0).map(|tm| (tm, true, vec![i]));
         }
         if t == "полночь" {
-            return NaiveTime::from_hms_opt(0, 0, 0).map(|tm| (tm, true));
+            return NaiveTime::from_hms_opt(0, 0, 0).map(|tm| (tm, true, vec![i]));
         }
         if t == "пол"
             && let Some(o) = toks
@@ -430,7 +507,7 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
                 .and_then(|x| ordinal_gen(strip_ord_suffix(x)))
             && o >= 1
         {
-            return NaiveTime::from_hms_opt(o - 1, 30, 0).map(|tm| (tm, false));
+            return NaiveTime::from_hms_opt(o - 1, 30, 0).map(|tm| (tm, false, vec![i, i + 1]));
         }
         if t == "четверть"
             && let Some(o) = toks
@@ -438,7 +515,7 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
                 .and_then(|x| ordinal_gen(strip_ord_suffix(x)))
             && o >= 1
         {
-            return NaiveTime::from_hms_opt(o - 1, 15, 0).map(|tm| (tm, false));
+            return NaiveTime::from_hms_opt(o - 1, 15, 0).map(|tm| (tm, false, vec![i, i + 1]));
         }
 
         let next_is_date = toks
@@ -450,7 +527,7 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
 
         // «в час» — one o'clock (marker required, else «час» is a unit in «через час»).
         if t == "час" && marked {
-            return NaiveTime::from_hms_opt(1, 0, 0).map(|tm| (tm, false));
+            return NaiveTime::from_hms_opt(1, 0, 0).map(|tm| (tm, false, vec![i - 1, i]));
         }
 
         if is_digits(t) && !next_is_date {
@@ -458,7 +535,7 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
                 && let Ok(h) = t.parse::<u32>()
                 && let Some(tm) = NaiveTime::from_hms_opt(h, 0, 0)
             {
-                return Some((tm, false));
+                return Some((tm, false, vec![i - 1, i]));
             }
             continue;
         }
@@ -472,10 +549,14 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
                 && m < 60
                 && let Some(tm) = NaiveTime::from_hms_opt(h, m, 0)
             {
-                return Some((tm, false));
+                let mut indices = vec![i, i + 1];
+                if marked {
+                    indices.push(i - 1);
+                }
+                return Some((tm, false, indices));
             }
             if marked && let Some(tm) = NaiveTime::from_hms_opt(h, 0, 0) {
-                return Some((tm, false));
+                return Some((tm, false, vec![i - 1, i]));
             }
             continue;
         }
@@ -483,48 +564,63 @@ fn find_time(toks: &[String]) -> Option<(NaiveTime, bool)> {
     None
 }
 
-fn find_daypart(toks: &[String]) -> Option<Daypart> {
-    for t in toks {
-        match t.as_str() {
-            "утром" | "утра" => return Some(Daypart::Morning),
-            "днём" | "днем" => return Some(Daypart::Day),
-            "вечером" | "вечера" => return Some(Daypart::Evening),
-            "ночью" | "ночи" => return Some(Daypart::Night),
-            _ => {}
-        }
+fn find_daypart(toks: &[String]) -> Option<(Daypart, usize)> {
+    for (i, t) in toks.iter().enumerate() {
+        let daypart = match t.as_str() {
+            "утром" | "утра" => Daypart::Morning,
+            "днём" | "днем" => Daypart::Day,
+            "вечером" | "вечера" => Daypart::Evening,
+            "ночью" | "ночи" => Daypart::Night,
+            _ => continue,
+        };
+        return Some((daypart, i));
     }
     None
 }
 
-fn find_relative_offset(toks: &[String], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn find_relative_offset(
+    toks: &[String],
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, Vec<usize>)> {
     let idx = toks.iter().position(|t| t == "через")?;
     let a = toks.get(idx + 1)?;
 
-    let (n, unit): (i64, &str) = if a == "полчаса" {
-        (30, "минут")
+    let (n, unit, mut consumed): (i64, &str, Vec<usize>) = if a == "полчаса" {
+        (30, "минут", vec![idx, idx + 1])
     } else if let Some(v) = cardinal(a) {
-        (v as i64, toks.get(idx + 2)?.as_str())
+        (
+            v as i64,
+            toks.get(idx + 2)?.as_str(),
+            vec![idx, idx + 1, idx + 2],
+        )
     } else if is_digits(a) {
-        (a.parse().ok()?, toks.get(idx + 2)?.as_str())
+        (
+            a.parse().ok()?,
+            toks.get(idx + 2)?.as_str(),
+            vec![idx, idx + 1, idx + 2],
+        )
     } else {
-        (1, a.as_str())
+        (1, a.as_str(), vec![idx, idx + 1])
     };
 
-    if unit.starts_with("минут") {
-        Some(now + Duration::minutes(n))
+    let resolved = if unit.starts_with("минут") {
+        now + Duration::minutes(n)
     } else if unit.starts_with("час") {
-        Some(now + Duration::hours(n))
+        now + Duration::hours(n)
     } else if unit.starts_with("день")
         || unit.starts_with("дня")
         || unit.starts_with("дней")
         || unit.starts_with("сут")
     {
-        Some(now + Duration::days(n))
+        now + Duration::days(n)
     } else if unit.starts_with("недел") {
-        Some(now + Duration::weeks(n))
+        now + Duration::weeks(n)
     } else {
-        None
-    }
+        return None;
+    };
+    consumed.sort_unstable();
+    consumed.dedup();
+    Some((resolved, consumed))
 }
 
 // --- AM/PM resolution ------------------------------------------------------
@@ -762,5 +858,32 @@ mod tests {
             parse_at("21-го октября", now()).unwrap().date,
             Some(d(2026, 10, 21))
         );
+    }
+
+    #[test]
+    fn consumed_marks_time_expression() {
+        let m = parse_at("созвон завтра в 15:00", now()).unwrap();
+        assert_eq!(m.consumed, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn consumed_includes_deadline_marker() {
+        let m = parse_at("скинь отчёт до пятницы", now()).unwrap();
+        assert_eq!(m.consumed, vec![2, 3]);
+    }
+
+    #[test]
+    fn consumed_marks_relative_offset() {
+        let m = parse_at("напомни через 2 часа", now()).unwrap();
+        assert_eq!(m.consumed, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn specific_flag_distinguishes_relative_day() {
+        assert!(!parse_at("завтра", now()).unwrap().specific);
+        assert!(!parse_at("сегодня вечером", now()).unwrap().specific);
+        assert!(parse_at("завтра в 19:00", now()).unwrap().specific);
+        assert!(parse_at("в пятницу", now()).unwrap().specific);
+        assert!(parse_at("через 2 часа", now()).unwrap().specific);
     }
 }

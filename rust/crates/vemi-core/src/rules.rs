@@ -86,48 +86,68 @@ pub fn analyze(text: &str, now: DateTime<Utc>, material_id: Id) -> Analysis {
 }
 
 /// Extract suggested actions from text. `now` disambiguates relative/ambiguous dates.
+///
+/// Recall-oriented: a task/event keyword is **not** required. A named subject plus a
+/// concrete time becomes an event; an infinitive phrase becomes a task. Certainty is
+/// expressed through `confidence` (keyword + concrete time → high, fragmentary phrases
+/// → low) instead of dropping the suggestion.
 pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<DerivedAction> {
     let lower = text.to_lowercase();
     let parsed = parse(text, &ParseContext::new(now));
 
     let is_task = TASK_KW.iter().any(|k| lower.contains(k));
     let is_event = EVENT_KW.iter().any(|k| lower.contains(k));
+    let looks_like_task = looks_like_task(text);
+    if subject_words(text, &parsed).is_empty() {
+        // Nothing to name besides the time («завтра в 5»).
+        return Vec::new();
+    }
 
     // «до …»/«к …» with no exact instant is a deadline, not an instant → task.
     let deadline_only = parsed
         .as_ref()
         .is_some_and(|p| p.kind == MatchKind::Deadline && p.resolved.is_none());
 
-    // Rules fire only with an explicit signal (a task or event keyword). A bare date is
-    // not enough («хорошая погода сегодня» is not a task).
     let kind = if is_task {
         ActionKind::Task
     } else if is_event && !deadline_only {
         ActionKind::Event
-    } else if is_event {
+    } else if is_event || deadline_only || looks_like_task {
         ActionKind::Task
+    } else if parsed.is_some() {
+        // A named subject plus any time is most likely an event/appointment.
+        ActionKind::Event
     } else {
         return Vec::new();
     };
 
-    if kind == ActionKind::Event
-        && parsed
-            .as_ref()
-            .is_none_or(|p| p.resolved.is_none() && p.date.is_none() && p.period.is_none())
-    {
+    if kind == ActionKind::Event && parsed.is_none() {
         // An event with no time at all is too vague to propose.
         return Vec::new();
     }
 
+    let keyword_signal = is_task || is_event;
+    let ambiguous = parsed.as_ref().is_some_and(|p| p.ambiguous);
+    let specific = parsed.as_ref().is_some_and(|p| p.specific);
     let mut confidence: f64 = 0.5;
-    if is_task || is_event {
-        confidence += 0.2;
+    if keyword_signal {
+        confidence += 0.25;
     }
     if parsed.is_some() {
         confidence += 0.2;
     }
-    if parsed.as_ref().is_some_and(|p| p.ambiguous) {
+    if specific && !ambiguous {
+        confidence += 0.1;
+    }
+    if ambiguous {
         confidence -= 0.15;
+    }
+    if parsed.is_some() && !specific {
+        // Only a relative day («сегодня») or a bare daypart («вечером») — vague.
+        confidence -= 0.2;
+    }
+    if looks_like_task && !keyword_signal {
+        confidence += 0.1;
     }
     let confidence = (confidence.clamp(0.0, 0.9) * 100.0).round() as u8;
 
@@ -144,7 +164,7 @@ pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<D
         id: Id::new(),
         material_id,
         kind,
-        title: clean_title(text),
+        title: derive_title(text, &parsed),
         due,
         start,
         end,
@@ -178,33 +198,44 @@ fn event_window(
     (Some(start), None)
 }
 
-fn clean_title(text: &str) -> String {
-    let mut s = text
-        .trim()
-        .trim_matches(|c: char| c == '-' || c == '—' || c == ',')
-        .trim();
-    loop {
-        let mut changed = false;
-        for filler in FILLERS {
-            if let Some(rest) = strip_prefix_ci(s, filler)
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
-                s = rest.trim_start();
-                changed = true;
-                break;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    capitalize_first(s)
+/// Words left after removing the time expression and filler words. Empty means there is
+/// nothing to name (the text was only a time, e.g. «завтра в 5»).
+fn subject_words(text: &str, parsed: &Option<TimeMatch>) -> Vec<String> {
+    let consumed: std::collections::HashSet<usize> = parsed
+        .as_ref()
+        .map(|p| p.consumed.iter().copied().collect())
+        .unwrap_or_default();
+    crate::timeparse::tokenize_pairs(text)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !consumed.contains(i))
+        .map(|(_, (original, _))| {
+            original
+                .trim_matches(|c: char| matches!(c, '-' | '—' | ',' | ';' | ':' | '.'))
+                .to_string()
+        })
+        .filter(|w| !w.is_empty() && !FILLERS.contains(&w.to_lowercase().as_str()))
+        .collect()
 }
 
-/// Strip a prefix case-insensitively, **keeping** the original text.
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = s.get(..prefix.len())?;
-    (head.to_lowercase() == prefix).then(|| &s[prefix.len()..])
+/// Title = the text without the time expression and filler words.
+///
+/// For an event this is the event name («Встреча завтра в 5» → «Встреча»); for a task —
+/// what has to be done without the deadline («скинь отчёт до пятницы» → «Скинь отчёт»).
+fn derive_title(text: &str, parsed: &Option<TimeMatch>) -> String {
+    capitalize_first(&subject_words(text, parsed).join(" "))
+}
+
+/// Rough infinitive detector for tasks that have no entry in [`TASK_KW`]
+/// («Написать маме», «Погулять с собакой»).
+fn looks_like_task(text: &str) -> bool {
+    text.split_whitespace().any(|w| {
+        let word = w
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        word.chars().count() >= 5
+            && (word.ends_with("ть") || word.ends_with("ти") || word.ends_with("ться"))
+    })
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -291,9 +322,46 @@ mod tests {
     }
 
     #[test]
-    fn no_signal_no_action() {
+    fn no_time_no_action() {
         assert!(extract_actions("просто болтаем о жизни", now(), Id::new()).is_empty());
-        assert!(extract_actions("хорошая погода сегодня", now(), Id::new()).is_empty());
+    }
+
+    #[test]
+    fn vague_date_is_low_confidence_event() {
+        let a = extract_actions("хорошая погода сегодня", now(), Id::new());
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, ActionKind::Event);
+        assert!(
+            a[0].confidence <= 50,
+            "fragmentary phrases stay low: {}",
+            a[0].confidence
+        );
+    }
+
+    #[test]
+    fn generic_event_without_keyword() {
+        let a = extract_actions("Ужин с Машей завтра в 19:00", now(), Id::new());
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, ActionKind::Event);
+        assert_eq!(a[0].title, "Ужин с Машей");
+        assert!(
+            a[0].confidence >= 80,
+            "concrete time → high confidence: {}",
+            a[0].confidence
+        );
+    }
+
+    #[test]
+    fn generic_task_by_infinitive() {
+        let a = extract_actions("Написать маме завтра в 15:00", now(), Id::new());
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, ActionKind::Task);
+        assert_eq!(a[0].title, "Написать маме");
+    }
+
+    #[test]
+    fn timeframe_only_has_no_subject() {
+        assert!(extract_actions("завтра в 5", now(), Id::new()).is_empty());
     }
 
     #[test]
@@ -307,5 +375,43 @@ mod tests {
         let analysis = analyze("скинь отчёт до пятницы", now(), Id::new());
         assert_eq!(analysis.provider, PROVIDER);
         assert_eq!(analysis.suggested_actions.len(), 1);
+    }
+
+    #[test]
+    fn event_title_drops_time_expression() {
+        let a = extract_actions("Встреча завтра в 5", now(), Id::new());
+        assert_eq!(a[0].kind, ActionKind::Event);
+        assert_eq!(a[0].title, "Встреча");
+    }
+
+    #[test]
+    fn event_title_drops_explicit_datetime() {
+        let a = extract_actions("встреча в четверг в 15:00", now(), Id::new());
+        assert_eq!(a[0].title, "Встреча");
+    }
+
+    #[test]
+    fn task_title_drops_deadline() {
+        let a = extract_actions("скинь отчёт до пятницы", now(), Id::new());
+        assert_eq!(a[0].kind, ActionKind::Task);
+        assert_eq!(a[0].title, "Скинь отчёт");
+    }
+
+    #[test]
+    fn task_title_drops_weekend_period() {
+        let a = extract_actions("подготовь отчёт на выходных", now(), Id::new());
+        assert_eq!(a[0].title, "Подготовь отчёт");
+    }
+
+    #[test]
+    fn title_keeps_object_after_time() {
+        let a = extract_actions("позвонить в 15:00 Ивану", now(), Id::new());
+        assert_eq!(a[0].title, "Позвонить Ивану");
+    }
+
+    #[test]
+    fn title_without_time_is_unchanged() {
+        let a = extract_actions("напомни позвонить Ивану", now(), Id::new());
+        assert_eq!(a[0].title, "Позвонить Ивану");
     }
 }
