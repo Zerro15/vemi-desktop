@@ -18,7 +18,7 @@ function actionDate(action: ActionWithDates) {
   }
   if (action.kind !== 'event' || !action.start) return '';
   const format = (value: string) => new Intl.DateTimeFormat('ru-RU', {
-    dateStyle: 'medium', timeStyle: 'short',
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
   }).format(new Date(value));
   return action.end ? `${format(action.start)} – ${format(action.end)}` : format(action.start);
 }

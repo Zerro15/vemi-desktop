@@ -56,11 +56,13 @@ describe('Alpha local desktop UI', () => {
     expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
   });
   it('shows a suggested event using localized start and end times', async () => {
-    const start = '2026-10-10T16:30:00Z'; const end = '2026-10-10T17:30:00Z';
+    const start = '2026-10-10T15:00:00Z'; const end = '2026-10-10T16:30:00Z';
     await captured([action({ kind: 'event', title: 'Созвон', due: null, start, end, evidence: 'созвон завтра в 19:00' })]);
-    const format = (value: string) => new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+    const format = (value: string) => new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(value));
     expect(screen.getByText('Событие: Созвон')).toBeTruthy();
     expect(screen.getByText(new RegExp(`${format(start)} – ${format(end)}`))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`${format(start)} – ${format(end)}`)).textContent).toContain('15:00');
+    expect(screen.getByText(new RegExp(`${format(start)} – ${format(end)}`)).textContent).toContain('16:30');
   });
   it('does not select a low confidence suggestion by default', async () => {
     await captured([action({ confidence: 40 })]);
