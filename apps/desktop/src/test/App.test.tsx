@@ -3,26 +3,33 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
-import type { CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
+import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
+const materialId = '00000000-0000-7000-8000-000000000001';
+function action(overrides: Partial<ActionDto> = {}): ActionDto {
+  return { id: 'action-1', materialId, kind: 'task', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
+    confidence: 90, evidence: 'скинь отчёт до пятницы', ...overrides };
+}
 function fixture(r: CaptureTextRequest): MaterialDto {
-  return { id: '00000000-0000-7000-8000-000000000001', kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, pdfTextStatus: 'not_applicable', url: null, originalRef: null, originalName: null, analysis: { provider: '', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
+  return { id: materialId, kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, pdfTextStatus: 'not_applicable', url: null, originalRef: null, originalName: null, analysis: { provider: 'rules: local (no model)', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
 }
 // UI-only test double. Native smoke separately exercises real IPC/Rust/files/SQLite.
 class FakeApi implements VemiApi {
+  constructor(private suggestions: ActionDto[] = [], private initialActions: ActionDto[] = []) {}
   async storage(command: 'check' | 'backup') { return command === 'check'
     ? { healthy: true, materials: 2, findings: [], backupName: null, files: null }
     : { healthy: true, materials: 0, findings: [], backupName: 'Vemi backup test', files: 3 }; }
   items: MaterialDto[] = [];
+  confirmRequests: ConfirmRequest[] = [];
   removed = vi.fn();
   changed: () => void = () => {};
-  async captureText(r: CaptureTextRequest) { const m = fixture(r); this.items.push(m); return m; }
+  async captureText(r: CaptureTextRequest) { const m = fixture(r); m.analysis.suggestedActions = [...this.suggestions]; m.actions = [...this.initialActions]; this.items.push(m); return m; }
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
   async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'pdf'; m.pdfTextStatus = 'no_text'; m.originalRef = 'originals/id/source.pdf'; m.originalName = 'fixture.pdf'; return m; }
   async getMaterial(id: string) { return this.items.find(m => m.id === id)!; }
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
-  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.revision++; return { ...m }; }
+  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.actions = r.actions.map((a, index) => ({ id: `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' })); m.revision++; return { ...m }; }
   async reanalyzeMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.analysis.provider = 'noop: no model'; m.revision++; return { ...m }; }
   async searchMaterials(r: SearchRequest) { return { items: this.items.filter(m => !m.deletedAt && m.body.includes(r.query)), nextOffset: null }; }
   async getStoragePolicy(id: string) { const m = await this.getMaterial(id); return { id, revision: m.revision, policy: m.policy }; }
@@ -32,14 +39,96 @@ class FakeApi implements VemiApi {
   async status() { return { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
   async subscribe(changed: () => void) { this.changed = changed; return [this.removed]; }
 }
-async function captured() {
-  const api = new FakeApi(); const user = userEvent.setup(); const rendered = render(<App api={api} />);
+async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []) {
+  const api = new FakeApi(suggestions, actions); const user = userEvent.setup(); const rendered = render(<App api={api} />);
   await user.type(screen.getByLabelText('Текст', { exact: true }), 'offline needle');
   await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
   await screen.findByRole('complementary', { name: 'Материал' });
   return { api, user, ...rendered };
 }
 describe('Alpha local desktop UI', () => {
+  it('shows a suggested task with localized due date and selects high confidence by default', async () => {
+    await captured([action()]);
+    expect(screen.getByRole('region', { name: 'Предложенные действия' })).toBeTruthy();
+    expect(screen.getByText('Задача: Скинь отчёт')).toBeTruthy();
+    expect(screen.getByText(/до 09\.10\.2026/)).toBeTruthy();
+    expect(screen.getByText('Высокая уверенность')).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
+  });
+  it('shows a suggested event using localized start and end times', async () => {
+    const start = '2026-10-10T16:30:00Z'; const end = '2026-10-10T17:30:00Z';
+    await captured([action({ kind: 'event', title: 'Созвон', due: null, start, end, evidence: 'созвон завтра в 19:00' })]);
+    const format = (value: string) => new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+    expect(screen.getByText('Событие: Созвон')).toBeTruthy();
+    expect(screen.getByText(new RegExp(`${format(start)} – ${format(end)}`))).toBeTruthy();
+  });
+  it('does not select a low confidence suggestion by default', async () => {
+    await captured([action({ confidence: 40 })]);
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText('Низкая уверенность')).toBeTruthy();
+  });
+  it('lets the user explicitly select a low confidence suggestion', async () => {
+    const { api, user } = await captured([action({ confidence: 40 })]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(1);
+    expect(api.confirmRequests[0].actions[0]).toMatchObject({ title: 'Скинь отчёт', confidence: 40 });
+  });
+  it('does not save a suggestion after the user unchecks it', async () => {
+    const { api, user } = await captured([action()]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([]);
+    expect(api.items[0].actions).toEqual([]);
+  });
+  it('saves selected suggestion fields through FakeApi', async () => {
+    const suggestion = action({ kind: 'event', title: 'Встреча', due: null,
+      start: '2026-10-10T16:30:00Z', end: '2026-10-10T17:30:00Z', confidence: 85, evidence: 'Встреча завтра вечером' });
+    const { api, user } = await captured([suggestion]);
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([{
+      kind: 'event', title: 'Встреча', due: null, start: suggestion.start, end: suggestion.end,
+      confidence: 85, evidence: 'Встреча завтра вечером',
+    }]);
+    expect(api.items[0].actions[0]).toMatchObject({ kind: 'event', title: 'Встреча', start: suggestion.start, end: suggestion.end, confidence: 85, evidence: suggestion.evidence });
+  });
+  it('preserves dates on existing actions when confirming again', async () => {
+    const existing = [action(), action({ id: 'action-2', kind: 'event', title: 'Ужин', due: null,
+      start: '2026-10-10T16:30:00Z', end: '2026-10-10T18:00:00Z' })];
+    const { api, user } = await captured([], existing);
+    expect(screen.getByText(/Скинь отчёт · до 09\.10\.2026/)).toBeTruthy();
+    expect(screen.getByText(/Ужин ·/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(2);
+    expect(api.confirmRequests[0].actions[0]).toMatchObject({ due: '2026-10-09', title: 'Скинь отчёт' });
+    expect(api.confirmRequests[0].actions[1]).toMatchObject({ start: existing[1].start, end: existing[1].end, title: 'Ужин' });
+    expect(api.items[0].actions.map(a => [a.due, a.start, a.end])).toEqual([
+      ['2026-10-09', null, null], [null, existing[1].start, existing[1].end],
+    ]);
+  });
+  it('deduplicates a selected suggestion already stored as an action', async () => {
+    const stored = action(); const suggested = action({ id: 'suggested-1' });
+    const { api, user } = await captured([suggested], [stored]);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(1);
+    expect(api.confirmRequests[0].actions[0]).toMatchObject({ kind: 'task', title: 'Скинь отчёт', due: '2026-10-09' });
+  });
+  it('keeps manual confirmation working when there are no suggestions and shows honest local analysis copy', async () => {
+    const { api, user } = await captured();
+    expect(screen.queryByRole('region', { name: 'Предложенные действия' })).toBeNull();
+    expect(screen.getByText('Vemi анализирует материал локально. Вы сами решаете, что сохранить.')).toBeTruthy();
+    await user.click(screen.getByText('Добавить задачу, событие или заметку'));
+    await user.type(screen.getByLabelText('Название действия (необязательно)'), 'Ручная задача');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([{ kind: 'task', title: 'Ручная задача' }]);
+  });
   it('captures with automatic title and confirms memory, excluding it from inbox', async () => {
     const { api, user } = await captured();
     expect(api.items[0].metadata.title).toBe('offline needle');
@@ -83,12 +172,12 @@ describe('Alpha local desktop UI', () => {
     expect(screen.getByText(/Сканированные страницы без OCR не ищутся/)).toBeTruthy();
     expect((screen.getByLabelText('Текст', { exact: true }) as HTMLInputElement).value).toBe('separate thought');
   });
-  it('does not expose mock analysis or future cloud controls', async () => {
+  it('does not expose internal analysis details or future cloud controls', async () => {
     const { api } = await captured();
-    expect(screen.queryByText(/Noop|revision|UUID/)).toBeNull();
+    expect(screen.queryByText(/rules: local|revision|UUID|90%/i)).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(api.items[0].policy).toEqual({ syncAllowed: false, cloudAiAllowed: false });
-    expect(screen.getByText(/AI пока не подключён/)).toBeTruthy();
+    expect(screen.getByText('Vemi анализирует материал локально. Вы сами решаете, что сохранить.')).toBeTruthy();
   });
   it('checks local storage and explains a successful backup', async () => {
     const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
