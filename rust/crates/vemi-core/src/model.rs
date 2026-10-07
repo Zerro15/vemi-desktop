@@ -3,7 +3,7 @@ use crate::{
     error::{DomainError, Result},
     id::Id,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_TEXT: usize = 1024 * 1024;
@@ -96,6 +96,7 @@ pub enum ActionKind {
     Event,
     Note,
 }
+/// A derived action: a `Task`, `Event` or `Note` proposed from, or confirmed for, a Material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DerivedAction {
@@ -103,6 +104,70 @@ pub struct DerivedAction {
     pub material_id: Id,
     pub kind: ActionKind,
     pub title: String,
+    /// Task deadline (`None` for events/notes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<NaiveDate>,
+    /// Event start (UTC); `None` when not determined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<DateTime<Utc>>,
+    /// Event end (UTC); only when explicitly known — never invented.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<DateTime<Utc>>,
+    /// Extraction confidence as a percent `0..=100` (`0` = unknown or human input).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub confidence: u8,
+    /// Source quote the action was extracted from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+}
+
+/// Action proposed for confirmation. Distinct from [`DerivedAction`]: no ids yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionDraft {
+    pub kind: ActionKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub confidence: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+}
+impl ActionDraft {
+    /// A drafts action with no dates (human input or a plain note).
+    pub fn new(kind: ActionKind, title: impl Into<String>) -> Self {
+        Self {
+            kind,
+            title: title.into(),
+            due: None,
+            start: None,
+            end: None,
+            confidence: 0,
+            evidence: String::new(),
+        }
+    }
+    /// Turn a proposed action into a stored one with `id`.
+    pub fn into_action(self, id: Id, material_id: Id) -> DerivedAction {
+        DerivedAction {
+            id,
+            material_id,
+            kind: self.kind,
+            title: self.title,
+            due: self.due,
+            start: self.start,
+            end: self.end,
+            confidence: self.confidence,
+            evidence: self.evidence,
+        }
+    }
+}
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +302,9 @@ impl Material {
                 || action.title.trim().is_empty()
                 || action.title.len() > 800
                 || action.title.chars().any(char::is_control)
+                || action.confidence > 100
+                || action.evidence.len() > 1000
+                || action.evidence.contains('\0')
             {
                 return Err(DomainError::Invalid("Неверное производное действие".into()));
             }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
-    model::{ActionKind, Analysis, DerivedAction, Material, Memory, Metadata, Policy},
+    model::{ActionDraft, Analysis, Material, Memory, Metadata, Policy},
     ports::{
         AnalysisLocation, AnalysisProvider, Capture, Change, Clock, MaterialRepository,
         SyncProvider, SyncReceipt,
@@ -28,7 +28,20 @@ impl App {
         }
     }
     pub fn capture(&self, input: Capture) -> Result<Material> {
-        self.repo.capture(input)
+        let material = self.repo.capture(input)?;
+        self.apply_local_analysis(material)
+    }
+    /// Run the local provider right after capture so suggestions appear without a manual step.
+    fn apply_local_analysis(&self, material: Material) -> Result<Material> {
+        if !self.analysis.analyzes_on_capture() {
+            return Ok(material);
+        }
+        let analysis = self.analysis.analyze(&material)?;
+        if analysis.suggested_actions.is_empty() {
+            return Ok(material);
+        }
+        self.repo
+            .change(material.id, material.revision, Change::Analysis(analysis))
     }
     pub fn get(&self, id: Id) -> Result<Material> {
         self.repo.get(id)
@@ -59,7 +72,7 @@ impl App {
         expected: u32,
         text: String,
         metadata: Metadata,
-        actions: Vec<(ActionKind, String)>,
+        actions: Vec<ActionDraft>,
     ) -> Result<Material> {
         metadata.validate()?;
         let previous = self.get(id)?;
@@ -77,9 +90,14 @@ impl App {
         let mut reused = std::collections::HashSet::new();
         let actions = actions
             .into_iter()
-            .map(|(kind, title)| {
+            .map(|draft| {
                 let retained = previous.actions.iter().enumerate().find(|(index, a)| {
-                    !reused.contains(index) && a.kind == kind && a.title == title
+                    !reused.contains(index)
+                        && a.kind == draft.kind
+                        && a.title == draft.title
+                        && a.due == draft.due
+                        && a.start == draft.start
+                        && a.end == draft.end
                 });
                 let action_id = if let Some((index, a)) = retained {
                     reused.insert(index);
@@ -87,12 +105,7 @@ impl App {
                 } else {
                     Id::new()
                 };
-                DerivedAction {
-                    id: action_id,
-                    material_id: id,
-                    kind,
-                    title,
-                }
+                draft.into_action(action_id, id)
             })
             .collect();
         self.repo
@@ -123,6 +136,10 @@ impl App {
         m.policy.require_cloud_ai()?;
         Err(DomainError::NotSupported)
     }
+    /// Honest analysis provider label for the status screen.
+    pub fn analysis_label(&self) -> &'static str {
+        self.analysis.label()
+    }
     pub fn read_original(&self, id: Id) -> Result<Vec<u8>> {
         self.repo.read_original(id)
     }
@@ -133,11 +150,41 @@ impl AnalysisProvider for NoopAnalysis {
     fn location(&self) -> AnalysisLocation {
         AnalysisLocation::Local
     }
+    fn label(&self) -> &'static str {
+        "noop: no model"
+    }
     fn analyze(&self, _: &Material) -> Result<Analysis> {
         Ok(Analysis {
-            provider: "noop: no model".into(),
+            provider: self.label().into(),
             ..Default::default()
         })
+    }
+}
+/// Local deterministic rules provider: no network, no model. Proposes actions only.
+pub struct RulesAnalysis {
+    clock: Arc<dyn Clock>,
+}
+impl RulesAnalysis {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self { clock }
+    }
+}
+impl AnalysisProvider for RulesAnalysis {
+    fn location(&self) -> AnalysisLocation {
+        AnalysisLocation::Local
+    }
+    fn label(&self) -> &'static str {
+        vemi_core::rules::PROVIDER
+    }
+    fn analyzes_on_capture(&self) -> bool {
+        true
+    }
+    fn analyze(&self, material: &Material) -> Result<Analysis> {
+        Ok(vemi_core::rules::analyze(
+            &material.body,
+            self.clock.now(),
+            material.id,
+        ))
     }
 }
 pub struct NoSync;

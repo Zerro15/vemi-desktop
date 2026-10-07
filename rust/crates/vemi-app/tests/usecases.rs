@@ -7,7 +7,7 @@ use vemi_core::{
     clock::SystemClock,
     error::{DomainError, Result},
     id::Id,
-    model::{ActionKind, Analysis, Material, Metadata, Policy},
+    model::{ActionDraft, ActionKind, Analysis, Material, Metadata, Policy},
     ports::{AnalysisLocation, AnalysisProvider, Capture, SyncProvider},
 };
 use vemi_storage::Vault;
@@ -65,7 +65,7 @@ fn reanalysis_preserves_user_confirmed_memory_and_actions() {
             1,
             "user memory".into(),
             metadata.clone(),
-            vec![(ActionKind::Task, "Check report".into())],
+            vec![ActionDraft::new(ActionKind::Task, "Check report")],
         )
         .unwrap();
     let result = app.reanalyze(m.id, confirmed.revision).unwrap();
@@ -170,7 +170,7 @@ fn invalid_confirm_leaves_snapshot_unchanged() {
             1,
             "valid".into(),
             m.metadata.clone(),
-            vec![(ActionKind::Task, String::new())]
+            vec![ActionDraft::new(ActionKind::Task, "")]
         )
         .is_err()
     );
@@ -203,7 +203,7 @@ fn reconfirm_preserves_unchanged_action_ids() {
             1,
             "memory".into(),
             m.metadata.clone(),
-            vec![(ActionKind::Task, "Review".into())],
+            vec![ActionDraft::new(ActionKind::Task, "Review")],
         )
         .unwrap();
     let confirmed = app
@@ -212,7 +212,7 @@ fn reconfirm_preserves_unchanged_action_ids() {
             m.revision,
             "edited memory".into(),
             m.metadata.clone(),
-            vec![(ActionKind::Task, "Review".into())],
+            vec![ActionDraft::new(ActionKind::Task, "Review")],
         )
         .unwrap();
     assert_eq!(confirmed.actions[0].id, m.actions[0].id);

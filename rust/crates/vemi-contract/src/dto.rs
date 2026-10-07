@@ -74,6 +74,16 @@ impl From<model::Policy> for PolicyDto {
 pub struct ActionInput {
     pub kind: ActionKindDto,
     pub title: String,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub end: Option<String>,
+    #[serde(default)]
+    pub confidence: u8,
+    #[serde(default)]
+    pub evidence: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +92,11 @@ pub struct ActionDto {
     pub material_id: String,
     pub kind: ActionKindDto,
     pub title: String,
+    pub due: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub confidence: u8,
+    pub evidence: String,
 }
 impl From<model::DerivedAction> for ActionDto {
     fn from(v: model::DerivedAction) -> Self {
@@ -90,6 +105,11 @@ impl From<model::DerivedAction> for ActionDto {
             material_id: v.material_id.to_string(),
             kind: action_kind(v.kind),
             title: v.title,
+            due: v.due.map(|d| d.to_string()),
+            start: v.start.map(|t| t.to_rfc3339()),
+            end: v.end.map(|t| t.to_rfc3339()),
+            confidence: v.confidence,
+            evidence: v.evidence,
         }
     }
 }

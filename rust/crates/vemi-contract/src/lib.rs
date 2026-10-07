@@ -1,11 +1,12 @@
 //! Rust DTO → TypeScript boundary and command dispatcher; no Tauri dependency.
 mod dto;
 mod error;
+use chrono::{DateTime, NaiveDate, Utc};
 pub use dto::*;
 pub use error::*;
 use std::path::PathBuf;
 use vemi_app::App;
-use vemi_core::{error::DomainError, id::Id, ports::Capture};
+use vemi_core::{error::DomainError, id::Id, model::ActionDraft, ports::Capture};
 fn id(value: &str) -> Result<Id, CommandError> {
     value
         .parse()
@@ -17,6 +18,15 @@ fn revision(value: u32) -> Result<u32, CommandError> {
     } else {
         Ok(value)
     }
+}
+fn parse_date(value: &str) -> Result<NaiveDate, CommandError> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| DomainError::Invalid("Неверная дата действия".into()).into())
+}
+fn parse_instant(value: &str) -> Result<DateTime<Utc>, CommandError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|_| DomainError::Invalid("Неверное время действия".into()).into())
 }
 pub fn dispatch(
     app: &App,
@@ -79,16 +89,31 @@ pub fn dispatch(
         CommandRequest::DeleteMaterial(r) => {
             app.delete(id(&r.id)?, revision(r.expected_revision)?)?
         }
-        CommandRequest::ConfirmMaterial(r) => app.confirm(
-            id(&r.id)?,
-            revision(r.expected_revision)?,
-            r.text,
-            r.metadata.into(),
-            r.actions
+        CommandRequest::ConfirmMaterial(r) => {
+            let material_id = id(&r.id)?;
+            let actions = r
+                .actions
                 .into_iter()
-                .map(|a| (a.kind.into(), a.title))
-                .collect(),
-        )?,
+                .map(|a| {
+                    Ok(ActionDraft {
+                        kind: a.kind.into(),
+                        title: a.title,
+                        due: a.due.map(|s| parse_date(&s)).transpose()?,
+                        start: a.start.map(|s| parse_instant(&s)).transpose()?,
+                        end: a.end.map(|s| parse_instant(&s)).transpose()?,
+                        confidence: a.confidence,
+                        evidence: a.evidence,
+                    })
+                })
+                .collect::<Result<Vec<_>, CommandError>>()?;
+            app.confirm(
+                material_id,
+                revision(r.expected_revision)?,
+                r.text,
+                r.metadata.into(),
+                actions,
+            )?
+        }
         CommandRequest::ReanalyzeMaterial(r) => {
             app.reanalyze(id(&r.id)?, revision(r.expected_revision)?)?
         }
@@ -136,7 +161,7 @@ pub fn dispatch(
                 offline: true,
                 sync_supported: false,
                 cloud_ai_supported: false,
-                local_ai_provider: "noop: no model".into(),
+                local_ai_provider: app.analysis_label().into(),
             }));
         }
     };

@@ -4,11 +4,21 @@ export type ActionDto = {
 	materialId: string,
 	kind: ActionKindDto,
 	title: string,
+	due: string | null,
+	start: string | null,
+	end: string | null,
+	confidence: number,
+	evidence: string,
 };
 
 export type ActionInput = {
 	kind: ActionKindDto,
 	title: string,
+	due?: string | null,
+	start?: string | null,
+	end?: string | null,
+	confidence?: number,
+	evidence?: string,
 };
 
 export type ActionKindDto = "task" | "event" | "note";
