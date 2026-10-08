@@ -155,6 +155,69 @@ describe('Alpha local desktop UI', () => {
     await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
     expect(screen.queryByText('stale')).toBeNull();
   });
+  it('keeps task mutations locked while its source Detail is open', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Open source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'open-source-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Source' }));
+    expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
+    const checkbox = screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox); expect(mutateSpy).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+  });
+  it('locks sibling cards sharing a Material before the first mutation returns', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Shared source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'first', materialId: m.id, title: 'First task', due: null }),
+      action({ id: 'second', materialId: m.id, title: 'Second task', due: null })]; api.items.push(m);
+    const mutate = api.mutateTask.bind(api); let release: (() => void) | undefined;
+    const mutateSpy = vi.spyOn(api, 'mutateTask').mockImplementation(async request => {
+      if (request.actionId === 'first') await new Promise<void>(resolve => { release = resolve; });
+      return mutate(request);
+    });
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const first = (await screen.findByText('First task')).closest('article')!;
+    const second = screen.getByText('Second task').closest('article')!;
+    await user.click(within(first).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect((within(second).getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(second).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    release?.();
+    await waitFor(() => expect((within(second).getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(false));
+    await user.click(within(second).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('keeps Tasks mounted during a pending mutation and reload', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Navigate' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'navigate-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const mutate = api.mutateTask.bind(api); let release: (() => void) | undefined;
+    vi.spyOn(api, 'mutateTask').mockImplementation(async request => {
+      await new Promise<void>(resolve => { release = resolve; }); return mutate(request);
+    });
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect((screen.getByRole('button', { name: 'Поиск' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });
+    expect(screen.getByRole('heading', { name: 'Задачи', level: 1 })).toBeTruthy();
+    release?.();
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Поиск' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Поиск' }));
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(screen.queryByText('stale')).toBeNull();
+  });
   it('regroups tasks at local midnight and after waking on a later day', async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 8, 23, 59, 58));
     const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Dates' });

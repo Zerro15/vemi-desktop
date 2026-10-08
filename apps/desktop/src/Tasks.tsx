@@ -11,8 +11,9 @@ function shiftDay(days: number) {
 }
 const groups = ['Просрочено', 'Сегодня', 'Предстоящие', 'Без даты', 'Выполненные'] as const;
 
-function TaskCard({ task, api, busy, changed, openSource }: {
-  task: TaskItemDto; api: VemiApi; busy: boolean; changed: () => Promise<void>; openSource: (id: string) => void;
+function TaskCard({ task, mutateTask, busy, changed, openSource }: {
+  task: TaskItemDto; mutateTask: (request: TaskMutationRequest) => Promise<void>;
+  busy: boolean; changed: () => Promise<void>; openSource: (id: string) => void;
 }) {
   const [date, setDate] = useState(task.action.due ?? '');
   const [mutating, setMutating] = useState(false);
@@ -21,9 +22,8 @@ function TaskCard({ task, api, busy, changed, openSource }: {
   async function mutate(change: Omit<TaskMutationRequest, 'materialId' | 'actionId' | 'expectedRevision'>) {
     setMutating(true); setError(null);
     try {
-      await api.mutateTask({ materialId: task.source.materialId, actionId: task.action.id,
+      await mutateTask({ materialId: task.source.materialId, actionId: task.action.id,
         expectedRevision: task.source.revision, ...change });
-      await changed();
     } catch (cause) { setError(localError(cause)); }
     finally { setMutating(false); }
   }
@@ -49,8 +49,9 @@ function TaskCard({ task, api, busy, changed, openSource }: {
   </article>;
 }
 
-export function Tasks({ api, openSource, externalBusy, registerRefresh }: {
+export function Tasks({ api, openSource, externalBusy, setOperationBusy, registerRefresh }: {
   api: VemiApi; openSource: (id: string) => void; externalBusy: boolean;
+  setOperationBusy: (active: boolean) => void;
   registerRefresh: (reload: (() => Promise<void>) | null) => void;
 }) {
   const [items, setItems] = useState<TaskItemDto[]>([]);
@@ -63,6 +64,7 @@ export function Tasks({ api, openSource, externalBusy, registerRefresh }: {
   const [busy, setBusy] = useState(false);
   const [today, setToday] = useState(localDay);
   const refreshSequence = useRef(0);
+  const operationInFlight = useRef(false);
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequence.current;
     setLoading(true); setFailed(false); setError(null);
@@ -97,14 +99,21 @@ export function Tasks({ api, openSource, externalBusy, registerRefresh }: {
     'Выполненные': filtered.filter(t => t.action.status === 'done'),
   }), [filtered, today]);
   const controlsBusy = busy || externalBusy || loading;
+  async function mutateTask(request: TaskMutationRequest) {
+    if (operationInFlight.current || externalBusy) return;
+    operationInFlight.current = true; setBusy(true); setOperationBusy(true);
+    try { await api.mutateTask(request); await refresh(); }
+    finally { operationInFlight.current = false; setBusy(false); setOperationBusy(false); }
+  }
   async function create(event: FormEvent) {
-    event.preventDefault(); const taskTitle = title.trim(); if (!taskTitle) return;
-    setBusy(true); setError(null);
+    event.preventDefault(); const taskTitle = title.trim(); if (!taskTitle || operationInFlight.current || externalBusy) return;
+    operationInFlight.current = true;
+    setBusy(true); setOperationBusy(true); setError(null);
     try {
       await api.createTask({ title: taskTitle, due: due || null });
       setTitle(''); setDue(''); await refresh();
     } catch (cause) { setError(localError(cause)); }
-    finally { setBusy(false); }
+    finally { operationInFlight.current = false; setBusy(false); setOperationBusy(false); }
   }
   return <section aria-label="Задачи" aria-busy={loading}>
     <form className="task-create" onSubmit={event => void create(event)}>
@@ -119,7 +128,7 @@ export function Tasks({ api, openSource, externalBusy, registerRefresh }: {
     {!loading && !failed && items.length === 0 && <div className="empty"><p>Задач пока нет</p></div>}
     {!loading && !failed && items.length > 0 && filtered.length === 0 && <p role="status">Задачи не найдены.</p>}
     {!loading && !failed && filtered.length > 0 && groups.map(group => grouped[group].length > 0 && <section className="task-group" key={group}>
-      <h2>{group}</h2><div className="task-list">{grouped[group].map(task => <TaskCard key={task.action.id} task={task} api={api} busy={controlsBusy} changed={refresh} openSource={openSource} />)}</div>
+      <h2>{group}</h2><div className="task-list">{grouped[group].map(task => <TaskCard key={task.action.id} task={task} mutateTask={mutateTask} busy={controlsBusy} changed={refresh} openSource={openSource} />)}</div>
     </section>)}
   </section>;
 }

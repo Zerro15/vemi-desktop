@@ -29,6 +29,7 @@ export function App({ api }: { api: VemiApi }) {
   const [welcome, setWelcome] = useDraft('vemi.welcome.v1', { seen: false });
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  const [taskBusy, setTaskBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [offset, setOffset] = useState(0);
   const [next, setNext] = useState<number | null>(null);
@@ -40,9 +41,14 @@ export function App({ api }: { api: VemiApi }) {
   const generation = useRef(0);
   const opening = useRef(0);
   const taskRefresh = useRef<(() => Promise<void>) | null>(null);
+  const taskOperationInFlight = useRef(false);
+  const setTaskOperationBusy = useCallback((active: boolean) => {
+    taskOperationInFlight.current = active; setTaskBusy(active);
+  }, []);
   const registerTaskRefresh = useCallback((reload: (() => Promise<void>) | null) => { taskRefresh.current = reload; }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
+    if (taskOperationInFlight.current) return;
     opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
   }, []);
   const refresh = useCallback(async () => {
@@ -120,7 +126,7 @@ export function App({ api }: { api: VemiApi }) {
   const empty = view === 'Входящие' ? 'Всё разобрано. Новые материалы появятся здесь для подтверждения.' : view === 'Память' ? 'Здесь будет то, что вы подтвердили. Откройте материал во входящих и сохраните его в память.' : view === 'Поиск' ? query.trim() ? 'Совпадений нет. Попробуйте другое слово из текста, названия или тегов.' : 'Введите слово или фразу, которую хотите найти.' : 'Добавьте первый текст, ссылку или файл — он появится здесь.';
   return <div className="layout">
     <nav aria-label="Разделы"><div className="brand">Vemi<span>Личная память</span></div>
-      {views.map((v, i) => <button key={v} disabled={busy} aria-current={view === v ? 'page' : undefined} onClick={() => navigate(v)}><span aria-hidden="true" className="nav-icon">{['⌂', '↓', '▤', '☑', '⌕', '⚙'][i]}</span>{v}</button>)}
+      {views.map((v, i) => <button key={v} disabled={busy || taskBusy} aria-current={view === v ? 'page' : undefined} onClick={() => navigate(v)}><span aria-hidden="true" className="nav-icon">{['⌂', '↓', '▤', '☑', '⌕', '⚙'][i]}</span>{v}</button>)}
       <small>На вашем устройстве<br />Без обязательного аккаунта</small>
     </nav>
     <main><header><h1>{view}</h1><span className="badge">Только на устройстве</span></header>
@@ -137,7 +143,7 @@ export function App({ api }: { api: VemiApi }) {
         </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
       </>}
       {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
-      {view === 'Задачи' && <Tasks api={api} externalBusy={busy} registerRefresh={registerTaskRefresh} openSource={id => void open(id)} />}
+      {view === 'Задачи' && <Tasks api={api} externalBusy={busy || !!selected} setOperationBusy={setTaskOperationBusy} registerRefresh={registerTaskRefresh} openSource={id => void open(id)} />}
       {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p>
         <h3>Резервная копия</h3><p>Выберите папку, где Vemi создаст новую проверенную копию материалов и оригиналов.</p><button className="primary" disabled={storageBusy} onClick={() => void storageAction('backup')}>{storageBusy ? 'Выполняется…' : 'Создать резервную копию'}</button>
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>
