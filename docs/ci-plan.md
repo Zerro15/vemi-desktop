@@ -10,6 +10,8 @@ persistent home-server не запускаются. Feature-branch push не з�
 `workflow_dispatch`; это не эквивалент автоматическому Windows gate. Native offline
 smoke остаётся отдельной ручной проверкой реальным Windows окном по
 [desktop-development.md](desktop-development.md), с screenshots/JSON evidence.
+Этот режим выбран из-за billing/spending-limit для private repo и экономии
+GitHub-hosted minutes; ручной Windows gate не считается автоматической проверкой.
 
 При настройке 2026-10-01 GitHub branch protection API вернул 403: private repo требует
 GitHub Pro. Review/запрет force push и заморозка import сейчас закреплены в workflow,
