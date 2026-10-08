@@ -1,14 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { VemiApi, MaterialDto, ActionInput } from './api';
 import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
 
 type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'>;
+const MAX_ACTIONS = 100;
+type SuggestionDraft = { choices: Record<string, boolean> };
 
 function actionKey(action: ActionWithDates) {
-  return [action.kind, action.title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase(),
+  return [action.kind, action.title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase(),
     action.due ?? '', action.start ?? '', action.end ?? ''].join('\u0000');
+}
+
+function selectActions(existing: ActionWithDates[], suggestions: ActionWithDates[], choices: Record<string, boolean>, manual?: ActionInput) {
+  const actions: ActionInput[] = [];
+  const seen = new Set(existing.map(actionKey));
+  const selectedKeys = new Set<string>();
+  existing.forEach(action => actions.push(toActionInput(action)));
+  const append = (action: ActionInput) => {
+    const key = actionKey(action);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    actions.push(action);
+    return true;
+  };
+  const existingKeys = new Set(existing.map(actionKey));
+  const uniqueSuggestions = new Map<string, ActionWithDates>();
+  suggestions.forEach(action => {
+    const key = actionKey(action);
+    if (!uniqueSuggestions.has(key)) uniqueSuggestions.set(key, action);
+  });
+
+  for (const [key, action] of uniqueSuggestions) {
+    if (choices[key] === true) {
+      selectedKeys.add(key);
+      append(toActionInput(action));
+    }
+  }
+  if (manual?.title.trim()) append(manual);
+
+  for (const [key, action] of uniqueSuggestions) {
+    if (choices[key] === false || selectedKeys.has(key) || (action.confidence ?? 0) < 70) continue;
+    if (seen.has(key)) {
+      selectedKeys.add(key);
+      continue;
+    }
+    if (actions.length >= MAX_ACTIONS) continue;
+    append(toActionInput(action));
+    selectedKeys.add(key);
+  }
+  return { actions, selectedKeys, existingKeys };
 }
 
 function actionDate(action: ActionWithDates) {
@@ -43,10 +85,8 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
     actionKind: 'task' as ActionInput['kind'], actionTitle: '', revision: m.revision });
   const [draft, setDraft, failed] = useDraft(`vemi.material.${m.id}`, saved());
+  const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
-  const [selectedSuggestions, setSelectedSuggestions] = useState(() => new Set(
-    m.analysis.suggestedActions.filter(action => action.confidence >= 70).map(actionKey),
-  ));
   const [deleting, setDeleting] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -54,6 +94,18 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   const mutation = { id: m.id, expectedRevision: draft.revision };
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
   const suggestions = m.analysis.suggestedActions;
+  const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
+    ? suggestionDraft.choices : {}, [suggestionDraft.choices]);
+  useEffect(() => {
+    const currentKeys = new Set(suggestions.map(actionKey));
+    const next = Object.fromEntries(Object.entries(choices).filter(([key, value]) => currentKeys.has(key) && typeof value === 'boolean'));
+    if (Object.keys(next).length !== Object.keys(choices).length) setSuggestionDraft({ choices: next });
+  }, [suggestions, choices, setSuggestionDraft]);
+  const manualAction: ActionInput | undefined = draft.actionTitle.trim()
+    ? { kind: draft.actionKind, title: draft.actionTitle.trim() } : undefined;
+  const selection = selectActions(m.actions, suggestions, choices, manualAction);
+  const actionLimitExceeded = selection.actions.length > MAX_ACTIONS;
+  const actionLimitReached = selection.actions.length === MAX_ACTIONS;
   const pdfTextStatus = {
     not_applicable: '', pending: 'Текст PDF ещё не обработан.', extracted: 'Текст PDF добавлен в локальный поиск.',
     no_text: 'В PDF не найден текстовый слой. Сканированные страницы без OCR не ищутся.',
@@ -61,21 +113,9 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     failed: 'Не удалось извлечь текст PDF; оригинал сохранён.',
   }[m.pdfTextStatus];
   async function save(confirm = false) {
-    const actions: ActionInput[] = [];
-    if (confirm) {
-      const seen = new Set<string>();
-      const append = (action: ActionInput) => {
-        const key = actionKey(action);
-        if (!seen.has(key)) { seen.add(key); actions.push(action); }
-      };
-      m.actions.forEach(action => append(toActionInput(action)));
-      suggestions.forEach(action => {
-        if (selectedSuggestions.has(actionKey(action))) append(toActionInput(action));
-      });
-      if (draft.actionTitle.trim()) append({ kind: draft.actionKind, title: draft.actionTitle.trim() });
-    }
+    if (confirm && actionLimitExceeded) return;
     const result = await operate(() => confirm
-      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions })
+      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: selection.actions })
       : api.updateMaterial({ ...mutation, metadata }));
     if (result) setDraft({ ...draft, revision: result.revision, actionTitle: confirm ? '' : draft.actionTitle });
   }
@@ -96,6 +136,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     <h2 ref={heading} tabIndex={-1}>{m.metadata.title}</h2>
     {m.kind === 'pdf' && <p role="status" className="hint">{pdfTextStatus}</p>}
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
+    {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
@@ -120,18 +161,21 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
             <strong>{type}: {action.title}</strong>
             {formattedDate && <span> · {formattedDate}</span>}
             <p className="hint">{confidenceLabel(action.confidence)}</p>
-            <label><input type="checkbox" checked={selectedSuggestions.has(key)}
-              onChange={event => setSelectedSuggestions(current => {
-                const next = new Set(current);
-                if (event.target.checked) next.add(key); else next.delete(key);
-                return next;
-              })} /> Добавить</label>
+            {(() => {
+              const checked = selection.existingKeys.has(key) || selection.selectedKeys.has(key);
+              const alreadyStored = selection.existingKeys.has(key);
+              const disabled = busy || alreadyStored || (!checked && selection.actions.length >= MAX_ACTIONS);
+              return <label><input type="checkbox" checked={checked} disabled={disabled}
+                onChange={event => setSuggestionDraft({ choices: { ...choices, [key]: event.target.checked } })} /> {alreadyStored ? 'Уже добавлено' : 'Добавить'}</label>;
+            })()}
             {action.evidence && <details><summary>Почему Vemi предложила это</summary><p>{action.evidence}</p></details>}
           </li>;
         })}</ul>
       </section>}
       <details><summary>Добавить задачу, событие или заметку</summary><label>Тип действия<select value={draft.actionKind} onChange={e => setDraft({ ...draft, actionKind: e.target.value as ActionInput['kind'] })}><option value="task">Задача</option><option value="event">Событие</option><option value="note">Заметка</option></select></label><label>Название действия (необязательно)<input maxLength={200} value={draft.actionTitle} onChange={e => setDraft({ ...draft, actionTitle: e.target.value })} /></label></details>
-      <button className="primary" disabled={!draft.title.trim()} onClick={() => void save(true)}>{m.confirmed ? 'Обновить память' : 'Подтвердить в памяти'}</button>
+      {actionLimitExceeded && <p role="alert">Выбор черновика превышает лимит 100 действий. Снимите часть выбранных предложений или уберите ручное действие перед подтверждением.</p>}
+      {actionLimitReached && !actionLimitExceeded && <p role="status">Достигнут лимит 100 действий. Новые действия недоступны, пока не освободится место.</p>}
+      <button className="primary" disabled={!draft.title.trim() || actionLimitExceeded} onClick={() => void save(true)}>{m.confirmed ? 'Обновить память' : 'Подтвердить в памяти'}</button>
     </fieldset>
     <h3>Предложения Vemi</h3>
     {m.analysis.summary ? <><p>{m.analysis.summary}</p><p className="hint">Предложение не изменяет вашу подтверждённую память.</p></> : <p className="hint">{/^(rules|local)/i.test(m.analysis.provider) ? 'Vemi анализирует материал локально. Вы сами решаете, что сохранить.' : 'AI пока не подключён. Организуйте материал вручную — он уже сохранён.'}</p>}
