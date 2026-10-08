@@ -2,8 +2,9 @@
 
 Workflow `.github/workflows/checks.yml` автоматически выполняет `docs`, `ui` и
 `rust-linux` на repo-scoped self-hosted runner `vemi-home` для human PR из этого же
-репозитория и push в `main`. PR из external fork и PR, созданные bot actor, на
-persistent home-server не запускаются. Feature-branch push не запускает CI.
+репозитория и push в `main`. PR из external fork, PR от bot account и PR-события,
+инициированные bot actor, на persistent home-server не запускаются. Feature-branch
+push не запускает CI.
 
 `rust-windows` остаётся manual-only через `workflow_dispatch` на `windows-latest`.
 `windows-desktop` (включая MSI build) также доступен только через
