@@ -2,7 +2,10 @@ use std::fs;
 use tempfile::TempDir;
 use vemi_core::{
     error::DomainError,
-    model::{MaterialKind, Memory, Metadata, PdfTextStatus, Policy},
+    model::{
+        ActionKind, DerivedAction, MaterialKind, Memory, Metadata, PdfTextStatus, Policy,
+        TaskStatus,
+    },
 };
 use vemi_storage::Vault;
 #[cfg(windows)]
@@ -149,6 +152,150 @@ fn confirm_memory_persists() {
         v.get(m.id).unwrap().confirmed.unwrap().text,
         "user correction"
     );
+}
+#[test]
+fn task_state_and_due_roundtrip_restart_and_rebuild_without_changing_other_actions() {
+    let (d, v) = vault();
+    let m = v
+        .capture_text(meta("Task source"), "call home".into())
+        .unwrap();
+    let task_id = vemi_core::id::Id::new();
+    let event_id = vemi_core::id::Id::new();
+    let note_id = vemi_core::id::Id::new();
+    let confirmed = v
+        .mutate(m.id, m.revision, "confirm", |m| {
+            m.confirmed = Some(Memory {
+                text: m.body.clone(),
+                metadata: m.metadata.clone(),
+                confirmed_at: chrono::Utc::now(),
+            });
+            m.actions = vec![
+                DerivedAction {
+                    id: task_id,
+                    material_id: m.id,
+                    kind: ActionKind::Task,
+                    title: "Call home".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 90,
+                    evidence: "call home tomorrow".into(),
+                },
+                DerivedAction {
+                    id: event_id,
+                    material_id: m.id,
+                    kind: ActionKind::Event,
+                    title: "Meeting".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: Some(chrono::Utc::now()),
+                    end: None,
+                    confidence: 70,
+                    evidence: "meeting".into(),
+                },
+                DerivedAction {
+                    id: note_id,
+                    material_id: m.id,
+                    kind: ActionKind::Note,
+                    title: "Idea".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 80,
+                    evidence: "idea".into(),
+                },
+            ];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(confirmed.actions[0].status, TaskStatus::Open);
+    let old_source = fs::read_to_string(source(&d, m.id)).unwrap();
+    assert!(
+        !old_source.contains("\"status\""),
+        "open state remains implicit and backward-readable"
+    );
+    let legacy_action: DerivedAction = serde_json::from_str(&format!(
+        "{{\"id\":\"{task_id}\",\"materialId\":\"{}\",\"kind\":\"task\",\"title\":\"Legacy\"}}",
+        m.id
+    ))
+    .unwrap();
+    assert_eq!(legacy_action.status, TaskStatus::Open);
+
+    let due = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let changed = v
+        .mutate(m.id, confirmed.revision, "task_update", |m| {
+            let task = m.actions.iter_mut().find(|a| a.id == task_id).unwrap();
+            task.due = Some(due);
+            task.status = TaskStatus::Done;
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        v.mutate(m.id, confirmed.revision, "task_update", |_| Ok(())),
+        Err(DomainError::Conflict)
+    ));
+    let event_before = changed
+        .actions
+        .iter()
+        .find(|a| a.id == event_id)
+        .unwrap()
+        .clone();
+    let note_before = changed
+        .actions
+        .iter()
+        .find(|a| a.id == note_id)
+        .unwrap()
+        .clone();
+    assert_eq!(changed.actions[0].confidence, 90);
+    assert_eq!(changed.actions[0].evidence, "call home tomorrow");
+    assert!(
+        fs::read_to_string(d.path().join("vault.json"))
+            .unwrap()
+            .contains("\"materialFormatVersion\": 2")
+    );
+    assert_eq!(
+        v.list_tasks()
+            .unwrap()
+            .iter()
+            .map(|m| m
+                .actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Task)
+                .count())
+            .sum::<usize>(),
+        1
+    );
+    drop(v);
+    fs::remove_file(d.path().join("index.sqlite3")).unwrap();
+
+    let v = Vault::open(d.path()).unwrap();
+    let persisted = v.get(m.id).unwrap();
+    assert_eq!(persisted.actions[0].due, Some(due));
+    assert_eq!(persisted.actions[0].status, TaskStatus::Done);
+    assert_eq!(
+        persisted.actions.iter().find(|a| a.id == event_id).unwrap(),
+        &event_before
+    );
+    assert_eq!(
+        persisted.actions.iter().find(|a| a.id == note_id).unwrap(),
+        &note_before
+    );
+    let reopened = v
+        .mutate(m.id, persisted.revision, "task_update", |m| {
+            let task = m.actions.iter_mut().find(|a| a.id == task_id).unwrap();
+            task.status = TaskStatus::Open;
+            Ok(())
+        })
+        .unwrap();
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    let rebuilt = v.get(m.id).unwrap();
+    assert_eq!(rebuilt.actions[0].status, TaskStatus::Open);
+    assert_eq!(rebuilt.actions[0].due, Some(due));
+    assert_eq!(rebuilt.confirmed.unwrap().text, "call home");
+    assert_eq!(reopened.actions[0].status, TaskStatus::Open);
 }
 #[test]
 fn soft_delete_retains_sources_and_hides_search() {

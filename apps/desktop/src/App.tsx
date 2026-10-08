@@ -4,9 +4,10 @@ import { localError, type VemiApi, type MaterialDto, type MetadataDto, type Comm
 import type { StorageResult } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { Detail } from './Detail';
+import { Tasks } from './Tasks';
 
-type View = 'Главная' | 'Входящие' | 'Память' | 'Поиск' | 'Настройки';
-const views: View[] = ['Главная', 'Входящие', 'Память', 'Поиск', 'Настройки'];
+type View = 'Главная' | 'Входящие' | 'Память' | 'Задачи' | 'Поиск' | 'Настройки';
+const views: View[] = ['Главная', 'Входящие', 'Память', 'Задачи', 'Поиск', 'Настройки'];
 export const kinds = { text: 'Текст', url: 'Ссылка', pdf: 'PDF', image: 'Изображение', file: 'Файл' };
 export const date = (value: string) => new Date(value).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 function metadata(title: string): MetadataDto { return { title, category: '', project: '', tags: [] }; }
@@ -44,7 +45,7 @@ export function App({ api }: { api: VemiApi }) {
   }, []);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
-    if (view === 'Настройки') return;
+    if (view === 'Настройки' || view === 'Задачи') return;
     setLoading(true); setListFailed(false);
     try {
       const page = view === 'Поиск'
@@ -64,7 +65,7 @@ export function App({ api }: { api: VemiApi }) {
   }, [navigate]);
   useEffect(() => {
     let active = true;
-    void api.status().then(s => { if (active && s.contractVersion !== 1) setError({ code: 'invalid', message: 'Обновите приложение: версия данных не поддерживается.' }); }).catch(e => { if (active) setError(localError(e)); });
+    void api.status().then(s => { if (active && s.contractVersion !== 2) setError({ code: 'invalid', message: 'Обновите приложение: версия локального контракта не поддерживается.' }); }).catch(e => { if (active) setError(localError(e)); });
     return () => { active = false; };
   }, [api]);
   useEffect(() => {
@@ -116,7 +117,7 @@ export function App({ api }: { api: VemiApi }) {
   const empty = view === 'Входящие' ? 'Всё разобрано. Новые материалы появятся здесь для подтверждения.' : view === 'Память' ? 'Здесь будет то, что вы подтвердили. Откройте материал во входящих и сохраните его в память.' : view === 'Поиск' ? query.trim() ? 'Совпадений нет. Попробуйте другое слово из текста, названия или тегов.' : 'Введите слово или фразу, которую хотите найти.' : 'Добавьте первый текст, ссылку или файл — он появится здесь.';
   return <div className="layout">
     <nav aria-label="Разделы"><div className="brand">Vemi<span>Личная память</span></div>
-      {views.map((v, i) => <button key={v} disabled={busy} aria-current={view === v ? 'page' : undefined} onClick={() => navigate(v)}><span aria-hidden="true" className="nav-icon">{['⌂', '↓', '▤', '⌕', '⚙'][i]}</span>{v}</button>)}
+      {views.map((v, i) => <button key={v} disabled={busy} aria-current={view === v ? 'page' : undefined} onClick={() => navigate(v)}><span aria-hidden="true" className="nav-icon">{['⌂', '↓', '▤', '☑', '⌕', '⚙'][i]}</span>{v}</button>)}
       <small>На вашем устройстве<br />Без обязательного аккаунта</small>
     </nav>
     <main><header><h1>{view}</h1><span className="badge">Только на устройстве</span></header>
@@ -133,13 +134,14 @@ export function App({ api }: { api: VemiApi }) {
         </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
       </>}
       {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
+      {view === 'Задачи' && <Tasks api={api} openSource={id => void open(id)} />}
       {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p>
         <h3>Резервная копия</h3><p>Выберите папку, где Vemi создаст новую проверенную копию материалов и оригиналов.</p><button className="primary" disabled={storageBusy} onClick={() => void storageAction('backup')}>{storageBusy ? 'Выполняется…' : 'Создать резервную копию'}</button>
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>
         {storageError && <p role="alert" className="error">{storageError}</p>}
         {storage && !storage.backupName && <div role="status" className={storage.healthy ? 'storage-ok' : 'error'}><strong>{storage.healthy ? 'Хранилище в порядке' : 'Найдены проблемы'}</strong><p>Проверено материалов: {storage.materials}.</p>{storage.findings.map((f, i) => <p key={i}>{f.severity === 'ERROR' ? '⚠' : '•'} {f.category}</p>)}</div>}
         <h3>Искусственный интеллект</h3><p>Модель пока не подключена. Сохраняйте материалы, добавляйте теги и подтверждайте память вручную.</p><h3>О приложении</h3><p>Vemi Desktop · Alpha · {packageInfo.version}</p></section>}
-      {view !== 'Настройки' && <section aria-label="Список материалов" aria-busy={loading}><h2>{view === 'Память' ? 'Сохранено в памяти' : view === 'Поиск' ? 'Результаты' : view === 'Входящие' ? 'Нужно разобрать' : 'Недавние материалы'}</h2>
+      {view !== 'Настройки' && view !== 'Задачи' && <section aria-label="Список материалов" aria-busy={loading}><h2>{view === 'Память' ? 'Сохранено в памяти' : view === 'Поиск' ? 'Результаты' : view === 'Входящие' ? 'Нужно разобрать' : 'Недавние материалы'}</h2>
         {loading && <p role="status">Загрузка материалов…</p>}
         {!loading && !listFailed && items.length === 0 && <div className="empty"><p>{empty}</p>{view === 'Память' ? <button onClick={() => navigate('Входящие')}>Разобрать входящие</button> : view !== 'Поиск' && <button onClick={() => navigate('Главная')}>Добавить материал</button>}</div>}
         <div className="materials">{items.map(m => <button className="card" disabled={busy} key={m.id} data-material-id={m.id} onClick={() => void open(m.id)}><span>{kinds[m.kind]} · {date(m.createdAt)}</span><strong><Highlight text={m.metadata.title} query={view === 'Поиск' ? query : ''} /></strong><span className="excerpt"><Highlight text={excerpt(m, view === 'Поиск' ? query : '')} query={view === 'Поиск' ? query : ''} /></span><span>{[m.metadata.project, m.metadata.category, ...m.metadata.tags.map(t => `#${t}`)].filter(Boolean).join(' · ')}</span><span className="card-action">{m.confirmed ? 'В памяти · Открыть' : 'Ждёт подтверждения · Разобрать →'}</span></button>)}</div>

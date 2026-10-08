@@ -1,12 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
-import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
+import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage, TaskItemDto, TaskMutationRequest, CreateTaskRequest } from '../../../../bindings/types';
 const materialId = '00000000-0000-7000-8000-000000000001';
 function action(overrides: Partial<ActionDto> = {}): ActionDto {
-  return { id: 'action-1', materialId, kind: 'task', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
+  return { id: 'action-1', materialId, kind: 'task', status: 'open', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
     confidence: 90, evidence: 'скинь отчёт до пятницы', ...overrides };
 }
 function fixture(r: CaptureTextRequest): MaterialDto {
@@ -29,14 +29,17 @@ class FakeApi implements VemiApi {
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
-  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.actions = r.actions.map((a, index) => ({ id: `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' })); m.revision++; return { ...m }; }
+  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.actions = r.actions.map((a, index) => ({ id: a.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, status: m.actions.find(previous => previous.id === a.id)?.status ?? 'open', title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' })); m.revision++; return { ...m }; }
   async reanalyzeMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.analysis.provider = 'noop: no model'; m.revision++; return { ...m }; }
   async searchMaterials(r: SearchRequest) { return { items: this.items.filter(m => !m.deletedAt && m.body.includes(r.query)), nextOffset: null }; }
+  async listTasks(): Promise<TaskItemDto[]> { return this.items.filter(m => !m.deletedAt && m.confirmed).flatMap(m => m.actions.filter(a => a.kind === 'task').map(action => ({ action, source: { materialId: m.id, title: m.metadata.title, project: m.metadata.project, tags: m.metadata.tags, revision: m.revision } }))); }
+  async mutateTask(r: TaskMutationRequest) { const m = await this.getMaterial(r.materialId); if (m.revision !== r.expectedRevision) throw { code: 'conflict', message: 'stale' }; const action = m.actions.find(a => a.id === r.actionId)!; if (r.status) action.status = r.status; if (r.due !== undefined && r.due !== null) action.due = r.due || null; m.revision++; return { ...m }; }
+  async createTask(r: CreateTaskRequest) { const m = fixture({ metadata: { title: r.title, category: '', project: '', tags: [] }, body: r.title }); m.confirmed = { text: r.title, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: `manual-${this.items.length}`, materialId: m.id, title: r.title, due: r.due ?? null })]; this.items.push(m); return { ...m }; }
   async getStoragePolicy(id: string) { const m = await this.getMaterial(id); return { id, revision: m.revision, policy: m.policy }; }
   async setStoragePolicy(r: PolicyRequest) { const m = await this.getMaterial(r.id); m.policy = r.policy; m.revision++; return { ...m }; }
   async requestAiProcessing(r: AiRequest) { return this.reanalyzeMaterial(r); }
   async inspectOriginal() { return { name: 'fixture.txt', sizeBytes: 16, preview: 'original fixture' }; }
-  async status() { return { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
+  async status() { return { contractVersion: 2, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
   async subscribe(changed: () => void) { this.changed = changed; return [this.removed]; }
 }
 async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []) {
@@ -47,6 +50,78 @@ async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []
   return { api, user, ...rendered };
 }
 describe('Alpha local desktop UI', () => {
+  it('shows overdue, today, upcoming, undated, and completed tasks from confirmed source materials', async () => {
+    const api = new FakeApi(); const user = userEvent.setup();
+    const day = (offset: number) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const fixtures: Array<[string, string | null, 'open' | 'done']> = [
+      ['Overdue', day(-1), 'open'], ['Today task', day(0), 'open'], ['Upcoming', day(1), 'open'],
+      ['No date', null, 'open'], ['Completed', day(1), 'done'],
+    ];
+    for (const [index, [title, due, status]] of fixtures.entries()) {
+      const m = fixture({ metadata: { title: `Source ${index}`, category: '', project: 'Work', tags: ['alpha'] }, body: title });
+      m.id = `00000000-0000-7000-8000-${String(index + 2).padStart(12, '0')}`;
+      m.confirmed = { text: title, metadata: m.metadata, confirmedAt: m.createdAt };
+      m.actions = [action({ id: `task-${index}`, materialId: m.id, title, due, status }),
+        ...(index === 0 ? [action({ id: 'hidden-event', materialId: m.id, kind: 'event', title: 'Hidden event' }),
+          action({ id: 'hidden-note', materialId: m.id, kind: 'note', title: 'Hidden note' })] : [])]; api.items.push(m);
+    }
+    render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByRole('heading', { name: 'Просрочено' })).toBeTruthy();
+    expect(screen.getByText('Overdue')).toBeTruthy(); expect(screen.getByText('Today task')).toBeTruthy();
+    expect(screen.getByText('Upcoming')).toBeTruthy(); expect(screen.getByText('No date')).toBeTruthy();
+    expect(screen.getByText('Completed')).toBeTruthy(); expect(screen.getAllByRole('button', { name: /^Source/ })).toHaveLength(5);
+    expect(screen.getAllByText(/Work · #alpha/)).toHaveLength(5);
+    expect(screen.queryByText('Hidden event')).toBeNull(); expect(screen.queryByText('Hidden note')).toBeNull();
+  });
+  it('persists complete and reopen through the task mutation API', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Finish report' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: 'persisted', materialId: m.id, title: 'Finish report', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const checkbox = await screen.findByRole('checkbox', { name: 'Выполнить задачу' }); await user.click(checkbox);
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' }); expect(m.actions[0].status).toBe('done');
+    await user.click(screen.getByRole('checkbox', { name: 'Вернуть задачу' }));
+    await screen.findByRole('checkbox', { name: 'Выполнить задачу' }); expect(m.actions[0].status).toBe('open');
+  });
+  it('reschedules, clears due, and opens the source Material', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source title', category: '', project: '', tags: [] }, body: 'Write draft' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: 'resched', materialId: m.id, title: 'Write draft', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const card = await screen.findByText('Write draft').then(node => node.closest('article')!);
+    await user.click(within(card).getByRole('button', { name: 'Завтра' }));
+    await waitFor(() => expect(m.actions[0].due).toMatch(/^\d{4}-\d{2}-\d{2}$/));
+    await user.click(await screen.findByRole('button', { name: 'Без даты' })); await waitFor(() => expect(m.actions[0].due).toBeNull());
+    await user.click(await screen.findByRole('button', { name: 'Source title' }));
+    expect(await screen.findByRole('complementary', { name: 'Материал' })).toBeTruthy();
+  });
+  it('creates a source Material and confirmed task from the Tasks screen', async () => {
+    const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' })); await screen.findByText('Задач пока нет');
+    await user.type(screen.getByLabelText('Название задачи'), 'Manual task');
+    await user.click(screen.getByRole('button', { name: 'Создать задачу' }));
+    expect(await screen.findAllByText('Manual task')).toHaveLength(2);
+    expect(api.items).toHaveLength(1); expect(api.items[0].confirmed).not.toBeNull();
+    expect(api.items[0].actions).toHaveLength(1); expect(api.items[0].actions[0].kind).toBe('task');
+    expect(api.confirmRequests).toHaveLength(0);
+  });
+  it('filters tasks by title only', async () => {
+    const api = new FakeApi();
+    for (const [index, title] of ['Alpha task', 'Beta task'].entries()) {
+      const m = fixture({ metadata: { title: `${title} source`, category: '', project: '', tags: [] }, body: title });
+      m.id = `00000000-0000-7000-8000-${String(index + 2).padStart(12, '0')}`;
+      m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+      m.actions = [action({ id: title, materialId: m.id, title, due: null })]; api.items.push(m);
+    }
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByText('Alpha task')).toBeTruthy(); await user.type(screen.getByRole('textbox', { name: 'Поиск задач' }), 'Beta');
+    expect(screen.getByText('Beta task')).toBeTruthy(); expect(screen.queryByText('Alpha task')).toBeNull();
+  });
+  it('shows a confirmed suggested task in Workspace without creating another source', async () => {
+    const { api, user } = await captured([action({ title: 'Suggested task' })]);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByText('Suggested task')).toBeTruthy(); expect(api.items).toHaveLength(1);
+  });
   it('shows a suggested task with localized due date and selects high confidence by default', async () => {
     await captured([action()]);
     expect(screen.getByRole('region', { name: 'Предложенные действия' })).toBeTruthy();

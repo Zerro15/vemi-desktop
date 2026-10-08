@@ -3,6 +3,7 @@ export type ActionDto = {
 	id: string,
 	materialId: string,
 	kind: ActionKindDto,
+	status: TaskStatusDto,
 	title: string,
 	due: string | null,
 	start: string | null,
@@ -12,6 +13,7 @@ export type ActionDto = {
 };
 
 export type ActionInput = {
+	id?: string | null,
 	kind: ActionKindDto,
 	title: string,
 	due?: string | null,
@@ -60,9 +62,11 @@ export type CommandError = {
 	message: string,
 };
 
-export type CommandRequest = { command: "capture_text"; payload: CaptureTextRequest } | { command: "capture_url"; payload: CaptureUrlRequest } | { command: "capture_file"; payload: CaptureFileRequest } | { command: "get_material"; payload: IdRequest } | { command: "list_materials"; payload: ListRequest } | { command: "update_material"; payload: UpdateRequest } | { command: "delete_material"; payload: MutationRequest } | { command: "confirm_material"; payload: ConfirmRequest } | { command: "reanalyze_material"; payload: MutationRequest } | { command: "search_materials"; payload: SearchRequest } | { command: "get_storage_policy"; payload: IdRequest } | { command: "set_storage_policy"; payload: PolicyRequest } | { command: "request_ai_processing"; payload: AiRequest } | { command: "inspect_original"; payload: IdRequest } | { command: "status" };
+export type CommandRequest = { command: "capture_text"; payload: CaptureTextRequest } | { command: "capture_url"; payload: CaptureUrlRequest } | { command: "capture_file"; payload: CaptureFileRequest } | { command: "get_material"; payload: IdRequest } | { command: "list_materials"; payload: ListRequest } | { command: "update_material"; payload: UpdateRequest } | { command: "delete_material"; payload: MutationRequest } | { command: "confirm_material"; payload: ConfirmRequest } | { command: "reanalyze_material"; payload: MutationRequest } | { command: "search_materials"; payload: SearchRequest } | { command: "get_storage_policy"; payload: IdRequest } | { command: "set_storage_policy"; payload: PolicyRequest } | { command: "request_ai_processing"; payload: AiRequest } | { command: "inspect_original"; payload: IdRequest } | { command: "list_tasks" } | { command: "mutate_task"; payload: TaskMutationRequest } | { command: "create_task"; payload: CreateTaskRequest } | { command: "status" };
 
-export type CommandResponse = { type: "material"; data: MaterialDto } | { type: "materials"; data: MaterialPage } | { type: "policy"; data: PolicySnapshot } | { type: "status"; data: StatusDto } | { type: "original"; data: OriginalInfo };
+export type CommandResponse = { type: "material"; data: MaterialDto } | { type: "materials"; data: MaterialPage } | { type: "policy"; data: PolicySnapshot } | { type: "status"; data: StatusDto } | { type: "original"; data: OriginalInfo } | { type: "tasks"; data: TaskItemDto[] };
+
+export type CreateTaskRequest = { title: string, due?: string | null };
 
 export type ConfirmRequest = {
 	id: string,
@@ -195,6 +199,14 @@ export type SyncProgress = {
 };
 
 export type SyncStateDto = "local" | "dirty" | "synced";
+
+export type TaskItemDto = { action: ActionDto, source: TaskSourceDto };
+
+export type TaskMutationRequest = { materialId: string, actionId: string, expectedRevision: number, status?: TaskStatusDto | null, due?: string | null };
+
+export type TaskSourceDto = { materialId: string, title: string, project: string, tags: string[], revision: number };
+
+export type TaskStatusDto = "open" | "done";
 
 export type UpdateRequest = {
 	id: string,

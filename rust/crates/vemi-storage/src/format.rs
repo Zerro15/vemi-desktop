@@ -24,12 +24,22 @@ pub(crate) fn check(root: &Path) -> Result<Option<VaultFormat>> {
         return Err(DomainError::Corrupt);
     }
     let version: VaultFormat = serde_json::from_slice(&bytes).map_err(|_| DomainError::Corrupt)?;
-    if version.format_version != 1 || version.material_format_version != 1 {
+    if version.format_version != 1 || !(1..=2).contains(&version.material_format_version) {
         return Err(DomainError::Invalid(
             "Неизвестная версия Vault. Откройте совместимой версией Vemi; repair запрещён.".into(),
         ));
     }
     Ok(Some(version))
+}
+pub(crate) fn mark_task_state_v2(root: &Path) -> Result<()> {
+    let path = managed(root, "vault.json")?;
+    let mut version = check(root)?.ok_or(DomainError::Corrupt)?;
+    if version.material_format_version < 2 {
+        version.material_format_version = 2;
+        let bytes = serde_json::to_vec_pretty(&version).map_err(|_| DomainError::Corrupt)?;
+        atomic_write(&path, &bytes)?;
+    }
+    Ok(())
 }
 pub(crate) fn initialize(root: &Path) -> Result<()> {
     if check(root)?.is_none() {

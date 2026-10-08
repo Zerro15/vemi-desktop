@@ -2,7 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use vemi_app::{App, NoSync, NoopAnalysis};
+use vemi_app::{App, NoSync, NoopAnalysis, RulesAnalysis};
 use vemi_core::{
     clock::SystemClock,
     error::{DomainError, Result},
@@ -216,4 +216,52 @@ fn reconfirm_preserves_unchanged_action_ids() {
         )
         .unwrap();
     assert_eq!(confirmed.actions[0].id, m.actions[0].id);
+}
+#[test]
+fn confirmed_suggested_task_becomes_a_persisted_action() {
+    let d = tempfile::tempdir().unwrap();
+    let clock: Arc<dyn vemi_core::ports::Clock> = Arc::new(SystemClock);
+    let app = App::new(
+        Arc::new(Vault::open(d.path()).unwrap()),
+        Arc::new(RulesAnalysis::new(clock.clone())),
+        clock,
+    );
+    let material = app
+        .capture(Capture::Text {
+            metadata: Metadata {
+                title: "Call home".into(),
+                ..Default::default()
+            },
+            body: "Позвонить маме завтра".into(),
+        })
+        .unwrap();
+    let suggestion = material
+        .analysis
+        .suggested_actions
+        .first()
+        .expect("local task suggestion");
+    assert_eq!(suggestion.kind, ActionKind::Task);
+    let confirmed = app
+        .confirm(
+            material.id,
+            material.revision,
+            material.body.clone(),
+            material.metadata.clone(),
+            vec![ActionDraft {
+                kind: suggestion.kind,
+                title: suggestion.title.clone(),
+                id: None,
+                due: suggestion.due,
+                start: suggestion.start,
+                end: suggestion.end,
+                confidence: suggestion.confidence,
+                evidence: suggestion.evidence.clone(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(confirmed.actions.len(), 1);
+    assert_eq!(confirmed.actions[0].kind, ActionKind::Task);
+    assert_eq!(confirmed.actions[0].title, suggestion.title);
+    assert_eq!(confirmed.actions[0].due, suggestion.due);
+    assert_eq!(app.get(material.id).unwrap().actions, confirmed.actions);
 }

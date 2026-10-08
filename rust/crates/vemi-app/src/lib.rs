@@ -3,7 +3,7 @@ use std::sync::Arc;
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
-    model::{ActionDraft, Analysis, Material, Memory, Metadata, Policy},
+    model::{ActionDraft, Analysis, Material, Memory, Metadata, Policy, TaskStatus},
     ports::{
         AnalysisLocation, AnalysisProvider, Capture, Change, Clock, MaterialRepository,
         SyncProvider, SyncReceipt,
@@ -55,6 +55,35 @@ impl App {
     pub fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
         self.repo.inbox(offset, limit)
     }
+    pub fn list_tasks(&self) -> Result<Vec<Material>> {
+        self.repo.list_tasks()
+    }
+    pub fn create_task(&self, title: String, due: Option<chrono::NaiveDate>) -> Result<Material> {
+        self.repo.create_task(title, due)
+    }
+    pub fn update_task(
+        &self,
+        material_id: Id,
+        expected: u32,
+        action_id: Id,
+        status: Option<TaskStatus>,
+        due: Option<Option<chrono::NaiveDate>>,
+    ) -> Result<Material> {
+        if status.is_none() && due.is_none() {
+            return Err(DomainError::Invalid(
+                "Нужно изменить статус или дату задачи".into(),
+            ));
+        }
+        self.repo.change(
+            material_id,
+            expected,
+            Change::TaskUpdate {
+                action_id,
+                status,
+                due,
+            },
+        )
+    }
     pub fn update(&self, id: Id, expected: u32, metadata: Metadata) -> Result<Material> {
         metadata.validate()?;
         self.repo.change(id, expected, Change::Metadata(metadata))
@@ -91,21 +120,35 @@ impl App {
         let actions = actions
             .into_iter()
             .map(|draft| {
-                let retained = previous.actions.iter().enumerate().find(|(index, a)| {
-                    !reused.contains(index)
-                        && a.kind == draft.kind
-                        && a.title == draft.title
-                        && a.due == draft.due
-                        && a.start == draft.start
-                        && a.end == draft.end
-                });
+                let retained = previous
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .find(|(index, a)| {
+                        !reused.contains(index) && draft.id == Some(a.id) && a.kind == draft.kind
+                    })
+                    .or_else(|| {
+                        previous.actions.iter().enumerate().find(|(index, a)| {
+                            !reused.contains(index)
+                                && draft.id.is_none()
+                                && a.kind == draft.kind
+                                && a.title == draft.title
+                                && a.due == draft.due
+                                && a.start == draft.start
+                                && a.end == draft.end
+                        })
+                    });
                 let action_id = if let Some((index, a)) = retained {
                     reused.insert(index);
                     a.id
                 } else {
                     Id::new()
                 };
-                draft.into_action(action_id, id)
+                let mut action = draft.into_action(action_id, id);
+                if let Some((_, prior)) = retained {
+                    action.status = prior.status;
+                }
+                action
             })
             .collect();
         self.repo

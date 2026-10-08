@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use vemi_core::model;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum MaterialKindDto {
     Text,
@@ -18,6 +18,12 @@ pub enum ActionKindDto {
     Task,
     Event,
     Note,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusDto {
+    Open,
+    Done,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +78,8 @@ impl From<model::Policy> for PolicyDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionInput {
+    #[serde(default)]
+    pub id: Option<String>,
     pub kind: ActionKindDto,
     pub title: String,
     #[serde(default)]
@@ -91,6 +99,7 @@ pub struct ActionDto {
     pub id: String,
     pub material_id: String,
     pub kind: ActionKindDto,
+    pub status: TaskStatusDto,
     pub title: String,
     pub due: Option<String>,
     pub start: Option<String>,
@@ -104,12 +113,45 @@ impl From<model::DerivedAction> for ActionDto {
             id: v.id.to_string(),
             material_id: v.material_id.to_string(),
             kind: action_kind(v.kind),
+            status: match v.status {
+                model::TaskStatus::Open => TaskStatusDto::Open,
+                model::TaskStatus::Done => TaskStatusDto::Done,
+            },
             title: v.title,
             due: v.due.map(|d| d.to_string()),
             start: v.start.map(|t| t.to_rfc3339()),
             end: v.end.map(|t| t.to_rfc3339()),
             confidence: v.confidence,
             evidence: v.evidence,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSourceDto {
+    pub material_id: String,
+    pub title: String,
+    pub project: String,
+    pub tags: Vec<String>,
+    pub revision: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItemDto {
+    pub action: ActionDto,
+    pub source: TaskSourceDto,
+}
+impl TaskItemDto {
+    pub fn from_material(material: model::Material, action: model::DerivedAction) -> Self {
+        Self {
+            action: action.into(),
+            source: TaskSourceDto {
+                material_id: material.id.to_string(),
+                title: material.metadata.title,
+                project: material.metadata.project,
+                tags: material.metadata.tags,
+                revision: material.revision,
+            },
         }
     }
 }
@@ -322,6 +364,25 @@ pub struct AiRequest {
     pub expected_revision: u32,
     pub target: AiTarget,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskMutationRequest {
+    pub material_id: String,
+    pub action_id: String,
+    pub expected_revision: u32,
+    #[serde(default)]
+    pub status: Option<TaskStatusDto>,
+    /// Omitted = unchanged, empty string = clear due, date = set due.
+    #[serde(default)]
+    pub due: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTaskRequest {
+    pub title: String,
+    #[serde(default)]
+    pub due: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(
@@ -345,6 +406,9 @@ pub enum CommandRequest {
     SetStoragePolicy(PolicyRequest),
     RequestAiProcessing(AiRequest),
     InspectOriginal(IdRequest),
+    ListTasks,
+    MutateTask(TaskMutationRequest),
+    CreateTask(CreateTaskRequest),
     Status,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -384,6 +448,7 @@ pub enum CommandResponse {
     Policy(PolicySnapshot),
     Status(StatusDto),
     Original(OriginalInfo),
+    Tasks(Vec<TaskItemDto>),
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

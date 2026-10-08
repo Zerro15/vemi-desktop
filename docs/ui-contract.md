@@ -1,4 +1,4 @@
-# UI contract v1
+# UI contract v2
 
 Rust DTO (`vemi-contract`) → Specta → `bindings/types.ts`. Domain structs не импортируются
 в React. Regenerate: `cd rust; cargo run -p vemi-contract --example export-bindings`;
@@ -19,6 +19,9 @@ React получает VemiApi через prop и не зависит от тр�
 | update_material | id, expectedRevision, metadata → Material |
 | delete_material | id, expectedRevision → tombstone; originals retained |
 | confirm_material | id, expectedRevision, user text/metadata/actions → Memory |
+| list_tasks | подтверждённые Task actions и source title/project/tags/revision → TaskItem[] |
+| mutate_task | materialId, actionId, expectedRevision, optional status/due → Material; due omitted = unchanged, empty = clear |
+| create_task | title и optional due → один подтверждённый Task Material, созданный одним canonical write |
 | reanalyze_material | id, expectedRevision → analysis only; user values retained |
 | search_materials | quoted FTS literal, limit → items; no semantic model |
 | get_storage_policy / set_storage_policy | policy snapshot/revision; independent consent flags |
@@ -27,7 +30,7 @@ React получает VemiApi через prop и не зависит от тр�
 | status | contractVersion/offline/syncSupported/cloudAiSupported/localAiProvider |
 
 Material DTO: id/kind/revision/timestamps/tombstone, metadata/body/url/originalRef,
-analysis, confirmed memory, actions, policy, syncState/remoteEtag. originalRef — stable
+analysis, confirmed memory, actions (включая backward-compatible status open/done), policy, syncState/remoteEtag. Confirmed action IDs передаются обратно при повторном confirm, чтобы сохранить статус. originalRef — stable
 relative reference, UI не превращает его в произвольный filesystem request.
 File path получает только Rust из native dialog; нет UI `path` field или arbitrary read/open.
 PDF/image originals не передаются целиком в JSON и не исполняются внешней программой.

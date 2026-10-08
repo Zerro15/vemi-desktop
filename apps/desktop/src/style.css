@@ -169,6 +169,32 @@ fieldset {
   color:#52665a;
   padding:20px 0;
   line-height:1.7}
+.task-create {
+  display:grid;
+  grid-template-columns:minmax(180px,1fr) minmax(150px,220px) auto;
+  align-items:end;
+  gap:12px}
+.task-create label { margin:0 }
+.task-group {
+  margin:20px 0;
+  padding:0;
+  border:0;
+  background:transparent}
+.task-group h2 { margin-bottom:12px }
+.task-list { display:grid; gap:10px }
+.task-card {
+  background:#fff;
+  border:1px solid #e0e6dd;
+  border-radius:12px;
+  padding:16px}
+.task-check { display:flex; align-items:flex-start; gap:10px; margin:0; font-size:16px }
+.task-check input { margin-top:4px }
+.task-source,.task-meta { margin:8px 0; color:#52665a; font-size:13px }
+.text-button { border:0; padding:0; color:#315e48; text-decoration:underline }
+.task-actions { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin-top:12px }
+.task-actions button { padding:7px 10px; font-size:13px }
+.task-date { margin:0; font-size:12px }
+.task-date input { margin-top:4px; padding:6px }
 .error {
   background:#fbeeea;
   border:1px solid #e5b9ae;
@@ -260,6 +286,7 @@ nav small {
   font-size:9px}
 main {
   padding:14px}
+.task-create { grid-template-columns:1fr }
 header {
   flex-wrap:wrap}
 aside {

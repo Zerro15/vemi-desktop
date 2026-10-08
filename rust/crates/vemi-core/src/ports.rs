@@ -27,7 +27,8 @@ pub trait UnitOfWork {
     fn transaction<T>(&self, f: &mut dyn FnMut() -> Result<T>) -> Result<T>;
 }
 
-use crate::model::{Analysis, DerivedAction, Material, Memory, Metadata, Policy};
+use crate::model::{Analysis, DerivedAction, Material, Memory, Metadata, Policy, TaskStatus};
+use chrono::NaiveDate;
 use std::path::PathBuf;
 pub enum Capture {
     Text {
@@ -54,12 +55,19 @@ pub enum Change {
     Analysis(Analysis),
     Policy(Policy),
     Delete(DateTime<Utc>),
+    TaskUpdate {
+        action_id: Id,
+        status: Option<TaskStatus>,
+        due: Option<Option<NaiveDate>>,
+    },
 }
 pub trait MaterialRepository: Send + Sync {
     fn capture(&self, input: Capture) -> Result<Material>;
+    fn create_task(&self, title: String, due: Option<NaiveDate>) -> Result<Material>;
     fn get(&self, id: Id) -> Result<Material>;
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>>;
     fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>>;
+    fn list_tasks(&self) -> Result<Vec<Material>>;
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>>;
     fn change(&self, id: Id, expected: u32, change: Change) -> Result<Material>;
     fn read_original(&self, id: Id) -> Result<Vec<u8>>;

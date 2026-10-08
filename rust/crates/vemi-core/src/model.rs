@@ -96,6 +96,13 @@ pub enum ActionKind {
     Event,
     Note,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Open,
+    Done,
+}
 /// A derived action: a `Task`, `Event` or `Note` proposed from, or confirmed for, a Material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -104,6 +111,9 @@ pub struct DerivedAction {
     pub material_id: Id,
     pub kind: ActionKind,
     pub title: String,
+    /// Task lifecycle. Older Vaults omit this field and are read as open.
+    #[serde(default, skip_serializing_if = "is_open")]
+    pub status: TaskStatus,
     /// Task deadline (`None` for events/notes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<NaiveDate>,
@@ -127,6 +137,9 @@ pub struct DerivedAction {
 pub struct ActionDraft {
     pub kind: ActionKind,
     pub title: String,
+    /// Existing action identity is carried through confirmation edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +157,7 @@ impl ActionDraft {
         Self {
             kind,
             title: title.into(),
+            id: None,
             due: None,
             start: None,
             end: None,
@@ -158,6 +172,7 @@ impl ActionDraft {
             material_id,
             kind: self.kind,
             title: self.title,
+            status: TaskStatus::Open,
             due: self.due,
             start: self.start,
             end: self.end,
@@ -165,6 +180,9 @@ impl ActionDraft {
             evidence: self.evidence,
         }
     }
+}
+fn is_open(v: &TaskStatus) -> bool {
+    *v == TaskStatus::Open
 }
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
@@ -299,6 +317,7 @@ impl Material {
         }
         for action in self.actions.iter().chain(&self.analysis.suggested_actions) {
             if action.material_id != self.id
+                || (action.status == TaskStatus::Done && action.kind != ActionKind::Task)
                 || action.title.trim().is_empty()
                 || action.title.len() > 800
                 || action.title.chars().any(char::is_control)

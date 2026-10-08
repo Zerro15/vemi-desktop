@@ -11,7 +11,9 @@ use tempfile::NamedTempFile;
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
-    model::{MAX_FILE, Material, MaterialKind, Metadata},
+    model::{
+        ActionKind, DerivedAction, MAX_FILE, Material, MaterialKind, Memory, Metadata, TaskStatus,
+    },
     ports::{AuditEntry, AuditLog},
 };
 
@@ -480,6 +482,35 @@ impl Vault {
         inner.save(&m, "capture_text")?;
         Ok(m)
     }
+    pub fn create_task(&self, title: String, due: Option<chrono::NaiveDate>) -> Result<Material> {
+        let inner = self.inner.lock();
+        let metadata = Metadata {
+            title: title.clone(),
+            ..Default::default()
+        };
+        let mut material = Material::new(MaterialKind::Text, metadata.clone(), Utc::now());
+        material.body = title.clone();
+        material.confirmed = Some(Memory {
+            text: title.clone(),
+            metadata,
+            confirmed_at: Utc::now(),
+        });
+        material.actions.push(DerivedAction {
+            id: Id::new(),
+            material_id: material.id,
+            kind: ActionKind::Task,
+            title,
+            status: TaskStatus::Open,
+            due,
+            start: None,
+            end: None,
+            confidence: 0,
+            evidence: String::new(),
+        });
+        material.validate()?;
+        inner.save(&material, "create_task")?;
+        Ok(material)
+    }
     pub fn capture_url(&self, metadata: Metadata, url: String, body: String) -> Result<Material> {
         let inner = self.inner.lock();
         let mut m = Material::new(MaterialKind::Url, metadata, Utc::now());
@@ -660,6 +691,12 @@ impl Vault {
         }
         m.bump(Utc::now())?;
         m.validate()?;
+        if m.actions
+            .iter()
+            .any(|a| a.status == vemi_core::model::TaskStatus::Done)
+        {
+            crate::format::mark_task_state_v2(&inner.root)?;
+        }
         inner.save(&m, action)?;
         Ok(m)
     }

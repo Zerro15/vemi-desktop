@@ -12,6 +12,84 @@ fn material(r: CommandResponse) -> MaterialDto {
         _ => panic!("expected material"),
     }
 }
+#[test]
+fn task_commands_use_material_revision_and_preserve_state_on_reconfirm() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let captured = capture(&app);
+    let confirmed = material(call(
+        &app,
+        json!({"command":"confirm_material","payload":{"id":captured.id,"expectedRevision":captured.revision,"metadata":meta("Source"),"text":"source text","actions":[{"kind":"task","title":"Call home"},{"kind":"event","title":"Meeting","start":"2026-10-10T10:00:00Z"},{"kind":"note","title":"Idea"}]}}),
+    ));
+    let task_id = confirmed
+        .actions
+        .iter()
+        .find(|a| matches!(a.kind, vemi_contract::ActionKindDto::Task))
+        .unwrap()
+        .id
+        .clone();
+    let event_id = confirmed
+        .actions
+        .iter()
+        .find(|a| matches!(a.kind, vemi_contract::ActionKindDto::Event))
+        .unwrap()
+        .id
+        .clone();
+    let changed = material(call(
+        &app,
+        json!({"command":"mutate_task","payload":{"materialId":confirmed.id,"actionId":task_id,"expectedRevision":confirmed.revision,"status":"done","due":"2026-10-12"}}),
+    ));
+    assert_eq!(
+        changed.actions[0].status,
+        vemi_contract::TaskStatusDto::Done
+    );
+    assert_eq!(changed.actions[0].due.as_deref(), Some("2026-10-12"));
+    assert_eq!(dispatch(&app, request(json!({"command":"mutate_task","payload":{"materialId":confirmed.id,"actionId":event_id,"expectedRevision":changed.revision,"status":"done"}})), None).unwrap_err().code, ErrorCode::Invalid);
+    assert_eq!(dispatch(&app, request(json!({"command":"mutate_task","payload":{"materialId":confirmed.id,"actionId":changed.actions[0].id,"expectedRevision":confirmed.revision,"status":"open"}})), None).unwrap_err().code, ErrorCode::Conflict);
+
+    let reconfirmed = material(call(
+        &app,
+        json!({"command":"confirm_material","payload":{"id":changed.id,"expectedRevision":changed.revision,"metadata":meta("Source"),"text":"source text","actions":[{"id":changed.actions[0].id,"kind":"task","title":"Call home","due":"2026-10-12"},{"id":changed.actions[1].id,"kind":"event","title":"Meeting","start":"2026-10-10T10:00:00Z"},{"id":changed.actions[2].id,"kind":"note","title":"Idea"}]}}),
+    ));
+    assert_eq!(reconfirmed.actions[0].id, task_id);
+    assert_eq!(
+        reconfirmed.actions[0].status,
+        vemi_contract::TaskStatusDto::Done
+    );
+    drop(app);
+    let app = vemi_runtime::open(d.path()).unwrap();
+    match dispatch(&app, request(json!({"command":"list_tasks"})), None).unwrap() {
+        CommandResponse::Tasks(tasks) => {
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].action.status, vemi_contract::TaskStatusDto::Done);
+            assert_eq!(tasks[0].source.title, "Source");
+        }
+        _ => panic!("expected tasks"),
+    }
+}
+#[test]
+fn manual_task_creates_its_source_and_action_in_one_command() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let created = material(call(
+        &app,
+        json!({"command":"create_task","payload":{"title":"Manual task","due":"2026-10-12"}}),
+    ));
+    assert_eq!(created.revision, 1);
+    assert_eq!(created.metadata.title, "Manual task");
+    assert_eq!(created.body, "Manual task");
+    assert!(created.confirmed.is_some());
+    assert_eq!(created.actions.len(), 1);
+    assert!(matches!(
+        created.actions[0].kind,
+        vemi_contract::ActionKindDto::Task
+    ));
+    assert_eq!(created.actions[0].due.as_deref(), Some("2026-10-12"));
+    assert_eq!(
+        created.actions[0].status,
+        vemi_contract::TaskStatusDto::Open
+    );
+}
 fn meta(title: &str) -> Value {
     json!({"title":title,"category":"","project":"","tags":[]})
 }
@@ -236,7 +314,7 @@ fn status_honestly_reports_capabilities() {
     let app = vemi_runtime::open(d.path()).unwrap();
     match call(&app, json!({"command":"status"})) {
         CommandResponse::Status(s) => {
-            assert_eq!(s.contract_version, 1);
+            assert_eq!(s.contract_version, 2);
             assert!(s.offline);
             assert!(!s.sync_supported);
             assert!(!s.cloud_ai_supported)

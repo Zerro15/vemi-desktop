@@ -56,6 +56,7 @@ fn canonical_backup_restore_index_loss_restart_roundtrip() {
                     material_id: text.id,
                     kind: ActionKind::Task,
                     title: "derived task".into(),
+                    status: Default::default(),
                     due: None,
                     start: None,
                     end: None,

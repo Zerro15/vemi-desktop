@@ -165,6 +165,7 @@ pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<D
         material_id,
         kind,
         title: derive_title(text, &parsed),
+        status: Default::default(),
         due,
         start,
         end,

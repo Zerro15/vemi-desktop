@@ -4,7 +4,7 @@ import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
 
-type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'>;
+type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'> & Partial<Pick<ActionInput, 'id'>>;
 
 function actionKey(action: ActionWithDates) {
   return [action.kind, action.title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase(),
@@ -29,8 +29,8 @@ function confidenceLabel(confidence: number) {
   return 'Низкая уверенность';
 }
 
-function toActionInput(action: ActionWithDates): ActionInput {
-  return { kind: action.kind, title: action.title, due: action.due, start: action.start,
+function toActionInput(action: ActionWithDates, includeId = false): ActionInput {
+  return { ...(includeId && 'id' in action ? { id: action.id } : {}), kind: action.kind, title: action.title, due: action.due, start: action.start,
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
@@ -68,7 +68,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
         const key = actionKey(action);
         if (!seen.has(key)) { seen.add(key); actions.push(action); }
       };
-      m.actions.forEach(action => append(toActionInput(action)));
+      m.actions.forEach(action => append(toActionInput(action, true)));
       suggestions.forEach(action => {
         if (selectedSuggestions.has(actionKey(action))) append(toActionInput(action));
       });

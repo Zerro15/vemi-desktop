@@ -5,6 +5,7 @@ import type {
   UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest,
   MaterialDto, MaterialPage, PolicySnapshot, StatusDto, OriginalInfo, CommandRequest,
   CommandResponse, CommandError, MaterialChanged,
+  TaskItemDto, TaskMutationRequest, CreateTaskRequest,
   StorageCommand, StorageResult,
 } from '../../../bindings/types';
 export type { MaterialDto, MetadataDto, PolicyDto, ActionInput, CommandError } from '../../../bindings/types';
@@ -21,6 +22,9 @@ export interface VemiApi {
   confirmMaterial(r: ConfirmRequest): Promise<MaterialDto>;
   reanalyzeMaterial(r: MutationRequest): Promise<MaterialDto>;
   searchMaterials(r: SearchRequest): Promise<MaterialPage>;
+  listTasks(): Promise<TaskItemDto[]>;
+  mutateTask(r: TaskMutationRequest): Promise<MaterialDto>;
+  createTask(r: CreateTaskRequest): Promise<MaterialDto>;
   getStoragePolicy(id: string): Promise<PolicySnapshot>;
   setStoragePolicy(r: PolicyRequest): Promise<MaterialDto>;
   requestAiProcessing(r: AiRequest): Promise<MaterialDto>;
@@ -65,6 +69,9 @@ export class TauriApi implements VemiApi {
   confirmMaterial(payload: ConfirmRequest) { return this.call({ command: 'confirm_material', payload }, 'material'); }
   reanalyzeMaterial(payload: MutationRequest) { return this.call({ command: 'reanalyze_material', payload }, 'material'); }
   searchMaterials(payload: SearchRequest) { return this.call({ command: 'search_materials', payload }, 'materials'); }
+  listTasks() { return this.call({ command: 'list_tasks' }, 'tasks'); }
+  mutateTask(payload: TaskMutationRequest) { return this.call({ command: 'mutate_task', payload }, 'material'); }
+  createTask(payload: CreateTaskRequest) { return this.call({ command: 'create_task', payload }, 'material'); }
   getStoragePolicy(id: string) { return this.call({ command: 'get_storage_policy', payload: { id } }, 'policy'); }
   setStoragePolicy(payload: PolicyRequest) { return this.call({ command: 'set_storage_policy', payload }, 'material'); }
   requestAiProcessing(payload: AiRequest) { return this.call({ command: 'request_ai_processing', payload }, 'material'); }
