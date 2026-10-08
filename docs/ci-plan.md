@@ -4,7 +4,9 @@ Workflow `.github/workflows/checks.yml` автоматически выполн�
 `rust-linux` на repo-scoped self-hosted runner `vemi-home` для human PR из этого же
 репозитория и push в `main`. PR из external fork, PR от bot account и PR-события,
 инициированные bot actor, на persistent home-server не запускаются. Feature-branch
-push не запускает CI.
+push не запускает CI. Для private forks GitHub setting `run_workflows_from_fork_pull_requests`
+выключен; он не позволяет fork PR запустить изменённый самим PR workflow. YAML guard
+остаётся дополнительной проверкой.
 
 `rust-windows` остаётся manual-only через `workflow_dispatch` на `windows-latest`.
 `windows-desktop` (включая MSI build) также доступен только через
