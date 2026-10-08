@@ -127,6 +127,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
         actionKind: 'task', actionTitle: '', revision: fresh.revision });
+      setSuggestionDraft({ choices: {} });
       setDiscarding(false);
     } catch (e) { report(e); }
   }

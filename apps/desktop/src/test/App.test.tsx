@@ -123,6 +123,17 @@ describe('Alpha local desktop UI', () => {
     await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
     expect(api.confirmRequests[0].actions).toEqual([]);
   });
+  it('clears explicit suggestion choices when the saved material draft is restored', async () => {
+    const { api, user } = await captured([action({ confidence: 40 })]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByText('Другие действия'));
+    await user.click(screen.getByRole('button', { name: 'Загрузить сохранённую версию' }));
+    await user.click(screen.getByRole('button', { name: 'Заменить черновик' }));
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([]);
+  });
   it('keeps suggestion choices isolated between materials', async () => {
     const { api, user } = await captured([action()]);
     await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
