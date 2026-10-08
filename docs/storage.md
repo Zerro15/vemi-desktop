@@ -29,6 +29,11 @@ Malformed document/missing original/corrupt DB возвращают структ
 temporary file в том же directory → flush/fsync → atomic replace source.md →
 SQLite transaction index/FTS/audit. Если DB commit не удался, файл остаётся truth;
 reindex восстанавливает индекс. Политики/текст не переносятся из старой DB поверх файла.
+FTS хранит нормализованный NFC текст (`ё/Ё` → `е/Е`); Markdown и SQLite snapshot
+сохраняют исходное написание. При открытии старого Vault индекс FTS пересобирается
+из проверенных source.md в одной SQLite-транзакции. Версия содержимого FTS
+записывается в `settings`; авария до commit оставляет прежний индекс для повторной
+попытки. Явный reindex и repair используют тот же источник данных.
 Сбой до rename оставляет старый source.md. Незавершённые temp files не являются Materials.
 
 ## Границы доверия

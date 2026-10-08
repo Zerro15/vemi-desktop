@@ -9,8 +9,8 @@ function action(overrides: Partial<ActionDto> = {}): ActionDto {
   return { id: 'action-1', materialId, kind: 'task', status: 'open', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
     confidence: 90, evidence: 'скинь отчёт до пятницы', ...overrides };
 }
-function fixture(r: CaptureTextRequest): MaterialDto {
-  return { id: materialId, kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, pdfTextStatus: 'not_applicable', url: null, originalRef: null, originalName: null, analysis: { provider: 'rules: local (no model)', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
+function fixture(r: CaptureTextRequest, id = materialId): MaterialDto {
+  return { id, kind: 'text', revision: 1, createdAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', deletedAt: null, metadata: r.metadata, body: r.body, pdfTextStatus: 'not_applicable', url: null, originalRef: null, originalName: null, analysis: { provider: 'rules: local (no model)', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] }, confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null };
 }
 // UI-only test double. Native smoke separately exercises real IPC/Rust/files/SQLite.
 class FakeApi implements VemiApi {
@@ -22,14 +22,28 @@ class FakeApi implements VemiApi {
   confirmRequests: ConfirmRequest[] = [];
   removed = vi.fn();
   changed: () => void = () => {};
-  async captureText(r: CaptureTextRequest) { const m = fixture(r); m.analysis.suggestedActions = [...this.suggestions]; m.actions = [...this.initialActions]; this.items.push(m); return m; }
+  async captureText(r: CaptureTextRequest) { const id = this.items.length === 0 ? materialId : materialId.replace(/1$/, String(this.items.length + 1)); const m = fixture(r, id); m.analysis.suggestedActions = this.suggestions.map(a => ({ ...a, materialId: id })); m.actions = this.initialActions.map(a => ({ ...a, materialId: id })); this.items.push(m); return m; }
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
   async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'pdf'; m.pdfTextStatus = 'no_text'; m.originalRef = 'originals/id/source.pdf'; m.originalName = 'fixture.pdf'; return m; }
   async getMaterial(id: string) { return this.items.find(m => m.id === id)!; }
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
-  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; m.actions = r.actions.map((a, index) => ({ id: a.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, status: m.actions.find(previous => previous.id === a.id)?.status ?? 'open', title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' })); m.revision++; return { ...m }; }
+  async confirmMaterial(r: ConfirmRequest) {
+    const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r));
+    m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' };
+    const previous = m.actions; const retained = new Set<string>();
+    m.actions = r.actions.map((a, index) => {
+      const match = previous.find(old => !retained.has(old.id) && old.kind === a.kind && (a.id
+        ? old.id === a.id
+        : old.title === a.title && old.due === (a.due ?? null) && old.start === (a.start ?? null) && old.end === (a.end ?? null)));
+      if (match) retained.add(match.id);
+      return { id: match?.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind,
+        status: match?.status ?? 'open', title: a.title, due: a.due ?? null, start: a.start ?? null,
+        end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' };
+    });
+    m.revision++; return { ...m };
+  }
   async reanalyzeMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.analysis.provider = 'noop: no model'; m.revision++; return { ...m }; }
   async searchMaterials(r: SearchRequest) { return { items: this.items.filter(m => !m.deletedAt && m.body.includes(r.query)), nextOffset: null }; }
   async listTasks(): Promise<TaskItemDto[]> { return this.items.filter(m => !m.deletedAt && m.confirmed).flatMap(m => m.actions.filter(a => a.kind === 'task').map(action => ({ action, source: { materialId: m.id, title: m.metadata.title, project: m.metadata.project, tags: m.metadata.tags, revision: m.revision } }))); }
@@ -48,6 +62,12 @@ async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []
   await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
   await screen.findByRole('complementary', { name: 'Материал' });
   return { api, user, ...rendered };
+}
+function existingActions(count: number) {
+  return Array.from({ length: count }, (_, index) => action({
+    id: `existing-${index + 1}`, title: `Существующее действие ${index + 1}`, due: null,
+    confidence: index % 100, evidence: `evidence-${index + 1}`,
+  }));
 }
 describe('Alpha local desktop UI', () => {
   it('shows overdue, today, upcoming, undated, and completed tasks from confirmed source materials', async () => {
@@ -160,6 +180,65 @@ describe('Alpha local desktop UI', () => {
     expect(api.confirmRequests[0].actions).toEqual([]);
     expect(api.items[0].actions).toEqual([]);
   });
+  it('persists explicit suggestion exclusion through close, navigation and app restart', async () => {
+    const { api, user, unmount } = await captured([action()]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Память' }));
+    await screen.findByText(/Здесь будет то, что вы подтвердили/);
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false);
+    unmount(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([]);
+  });
+  it('persists an explicit selection and does not reuse a choice for a changed suggestion', async () => {
+    const { api, user, unmount } = await captured([action({ confidence: 40 })]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    unmount(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    api.items[0].analysis.suggestedActions = [action({ title: 'Другая задача', confidence: 40 })];
+    await user.click(screen.getByRole('button', { name: /Ждёт подтверждения/ }));
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([]);
+  });
+  it('clears explicit suggestion choices when the saved material draft is restored', async () => {
+    const { api, user } = await captured([action({ confidence: 40 })]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByText('Другие действия'));
+    await user.click(screen.getByRole('button', { name: 'Загрузить сохранённую версию' }));
+    await user.click(screen.getByRole('button', { name: 'Заменить черновик' }));
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toEqual([]);
+  });
+  it('keeps suggestion choices isolated between materials', async () => {
+    const { api, user } = await captured([action()]);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Главная' }));
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'second material');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await screen.findByRole('complementary', { name: 'Материал' });
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
+    expect(api.items[0].id).not.toBe(api.items[1].id);
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    const firstCard = await screen.findByRole('button', { name: /offline needle/ });
+    await user.click(firstCard);
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(false);
+  });
   it('saves selected suggestion fields through FakeApi', async () => {
     const suggestion = action({ kind: 'event', title: 'Встреча', due: null,
       start: '2026-10-10T16:30:00Z', end: '2026-10-10T17:30:00Z', confidence: 85, evidence: 'Встреча завтра вечером' });
@@ -195,6 +274,93 @@ describe('Alpha local desktop UI', () => {
     await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
     expect(api.confirmRequests[0].actions).toHaveLength(1);
     expect(api.confirmRequests[0].actions[0]).toMatchObject({ kind: 'task', title: 'Скинь отчёт', due: '2026-10-09' });
+  });
+  it('allows 99 existing actions plus one selected suggestion and preserves existing IDs and fields', async () => {
+    const existing = existingActions(99); existing[1] = { ...existing[0], id: 'existing-duplicate' };
+    const suggestion = action({ title: 'Сто первая задача', due: null, confidence: 87, evidence: 'source quote' });
+    const { api, user } = await captured([suggestion], existing);
+    expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+    expect(api.confirmRequests[0].actions[99]).toMatchObject({ title: 'Сто первая задача', confidence: 87, evidence: 'source quote' });
+    expect(api.items[0].actions.slice(0, 99).map(a => a.id)).toEqual(existing.map(a => a.id));
+    expect(api.items[0].actions[0]).toMatchObject({ title: existing[0].title, confidence: existing[0].confidence, evidence: existing[0].evidence });
+  });
+  it('disables new suggestions at 100 existing actions', async () => {
+    const { api, user } = await captured([action({ title: 'Новая задача' })], existingActions(100));
+    const checkbox = screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.disabled).toBe(true);
+    expect(screen.getByText(/Достигнут лимит 100 действий/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+  });
+  it('limits automatic defaults to available slots when 95 existing actions meet 10 suggestions', async () => {
+    const suggestions = Array.from({ length: 10 }, (_, index) => action({ title: `Предложение ${index + 1}`, due: null }));
+    const { api, user } = await captured(suggestions, existingActions(95));
+    const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    expect(checkboxes.filter(checkbox => checkbox.checked)).toHaveLength(5);
+    expect(checkboxes.filter(checkbox => checkbox.disabled && !checkbox.checked)).toHaveLength(5);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+  });
+  it('uses the same action limit for manual actions and automatic suggestions', async () => {
+    const { api, user } = await captured([action({ title: 'Автоматическая задача' })], existingActions(99));
+    await user.click(screen.getByText('Добавить задачу, событие или заметку'));
+    await user.type(screen.getByLabelText('Название действия (необязательно)'), 'Ручная задача');
+    const checkbox = screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.disabled).toBe(true);
+    expect(screen.getByText(/Достигнут лимит 100 действий/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+    expect(api.confirmRequests[0].actions[99]).toMatchObject({ title: 'Ручная задача' });
+  });
+  it('frees a slot when a suggestion is unchecked and lets another be selected', async () => {
+    const suggestions = [action({ title: 'Автоматическая задача' }), action({ title: 'Выбранная вручную', confidence: 20 })];
+    const { api, user } = await captured(suggestions, existingActions(99));
+    const checkboxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    expect(checkboxes[0].checked).toBe(true);
+    expect(checkboxes[1].disabled).toBe(true);
+    await user.click(checkboxes[0]);
+    expect(checkboxes[1].disabled).toBe(false);
+    await user.click(checkboxes[1]);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+    expect(api.confirmRequests[0].actions[99].title).toBe('Выбранная вручную');
+  });
+  it('blocks confirmation when a persisted explicit choice no longer fits after remount', async () => {
+    const { api, user, unmount } = await captured([action({ title: 'Низкая уверенность', confidence: 30 })], existingActions(99));
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    unmount();
+    api.items[0].actions = existingActions(100).map(a => ({ ...a, materialId: api.items[0].id }));
+    render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    await user.click(await screen.findByRole('button', { name: /Ждёт подтверждения/ }));
+    expect(screen.getByRole('alert').textContent).toMatch(/превышает лимит 100 действий/);
+    expect((screen.getByRole('button', { name: 'Подтвердить в памяти' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.confirmRequests).toHaveLength(0);
+    await user.click(screen.getByRole('checkbox', { name: 'Добавить' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+  });
+  it('does not charge an existing duplicate against the 100-action limit', async () => {
+    const existing = existingActions(100);
+    const { api, user } = await captured([existing[0]], existing);
+    const checkbox = screen.getByRole('checkbox', { name: 'Уже добавлено' }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await waitFor(() => expect(api.confirmRequests).toHaveLength(1));
+    expect(api.confirmRequests[0].actions).toHaveLength(100);
+    expect(api.items[0].actions.map(a => a.id)).toEqual(existing.map(a => a.id));
   });
   it('keeps manual confirmation working when there are no suggestions and shows honest local analysis copy', async () => {
     const { api, user } = await captured();
