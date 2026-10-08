@@ -24,6 +24,7 @@ export function App({ api }: { api: VemiApi }) {
   const [view, setView] = useState<View>('Главная');
   const [items, setItems] = useState<MaterialDto[]>([]);
   const [selected, setSelected] = useState<MaterialDto | null>(null);
+  const [sourceOpening, setSourceOpening] = useState(false);
   const [error, setError] = useState<CommandError | null>(null);
   const [draft, setDraft, draftFailed] = useDraft('vemi.capture.v1', { title: '', body: '', url: '' });
   const [welcome, setWelcome] = useDraft('vemi.welcome.v1', { seen: false });
@@ -49,7 +50,7 @@ export function App({ api }: { api: VemiApi }) {
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
     if (taskOperationInFlight.current) return;
-    opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+    opening.current++; setSourceOpening(false); setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
   }, []);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
@@ -67,7 +68,7 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
-      if (e.key === 'Escape') { opening.current++; setSelected(null); }
+      if (e.key === 'Escape') { opening.current++; setSourceOpening(false); setSelected(null); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [navigate]);
@@ -100,8 +101,9 @@ export function App({ api }: { api: VemiApi }) {
   }
   async function open(id: string) {
     const current = ++opening.current;
-    setError(null);
+    setSourceOpening(true); setError(null);
     try { const m = await api.getMaterial(id); if (current === opening.current) setSelected(m); } catch (e) { if (current === opening.current) setError(localError(e)); }
+    finally { if (current === opening.current) setSourceOpening(false); }
   }
   async function storageAction(command: 'check' | 'backup') {
     setStorageBusy(true); setStorageError('');
@@ -143,7 +145,7 @@ export function App({ api }: { api: VemiApi }) {
         </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
       </>}
       {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
-      {view === 'Задачи' && <Tasks api={api} externalBusy={busy || !!selected} setOperationBusy={setTaskOperationBusy} registerRefresh={registerTaskRefresh} openSource={id => void open(id)} />}
+      {view === 'Задачи' && <Tasks api={api} externalBusy={busy || sourceOpening || !!selected} setOperationBusy={setTaskOperationBusy} registerRefresh={registerTaskRefresh} openSource={id => void open(id)} />}
       {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p>
         <h3>Резервная копия</h3><p>Выберите папку, где Vemi создаст новую проверенную копию материалов и оригиналов.</p><button className="primary" disabled={storageBusy} onClick={() => void storageAction('backup')}>{storageBusy ? 'Выполняется…' : 'Создать резервную копию'}</button>
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>
@@ -157,6 +159,6 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>}
     </main>
-    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected} close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected} close={() => { opening.current++; setSourceOpening(false); setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }

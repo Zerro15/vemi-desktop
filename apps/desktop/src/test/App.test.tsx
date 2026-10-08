@@ -172,6 +172,26 @@ describe('Alpha local desktop UI', () => {
     await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
     expect(mutateSpy).toHaveBeenCalledTimes(1);
   });
+  it('locks task mutations while the source Material is still opening', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Opening source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'opening-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const get = api.getMaterial.bind(api); let release: (() => void) | undefined;
+    vi.spyOn(api, 'getMaterial').mockImplementation(async id => {
+      await new Promise<void>(resolve => { release = resolve; }); return get(id);
+    });
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Source' }));
+    const checkbox = screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox); expect(mutateSpy).not.toHaveBeenCalled();
+    release?.();
+    await screen.findByRole('complementary', { name: 'Материал' });
+    expect(m.revision).toBe(1);
+    expect((screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(true);
+  });
   it('locks sibling cards sharing a Material before the first mutation returns', async () => {
     const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Shared source' });
     m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
