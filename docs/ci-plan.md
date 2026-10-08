@@ -6,7 +6,8 @@ Workflow `.github/workflows/checks.yml` автоматически выполн�
 инициированные bot actor, на persistent home-server не запускаются. Feature-branch
 push не запускает CI. Для private forks GitHub setting `run_workflows_from_fork_pull_requests`
 выключен; он не позволяет fork PR запустить изменённый самим PR workflow. YAML guard
-остаётся дополнительной проверкой.
+остаётся дополнительной проверкой. Actions в `checks.yml` закреплены за проверенными
+полными commit SHA; обновлять их следует отдельным осознанным изменением.
 
 `rust-windows` остаётся manual-only через `workflow_dispatch` на `windows-latest`.
 `windows-desktop` (включая MSI build) также доступен только через
