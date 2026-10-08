@@ -699,6 +699,31 @@ impl Vault {
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, memory_only, false)
     }
+    pub fn list_tasks(&self) -> Result<Vec<Material>> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let conn = inner.db.lock();
+        let mut stmt = conn
+            .prepare("SELECT snapshot FROM materials WHERE deleted_at IS NULL ORDER BY id DESC")
+            .map_err(sql_error)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql_error)?;
+        let mut materials = Vec::new();
+        for row in rows {
+            let material: Material =
+                serde_json::from_str(&row.map_err(sql_error)?).map_err(|_| DomainError::Corrupt)?;
+            if material.confirmed.is_some()
+                && material
+                    .actions
+                    .iter()
+                    .any(|action| action.kind == vemi_core::model::ActionKind::Task)
+            {
+                materials.push(material);
+            }
+        }
+        Ok(materials)
+    }
     pub(crate) fn list_filtered(
         &self,
         offset: u32,
@@ -883,8 +908,51 @@ fn fault(point: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vemi_core::ports::{Change, MaterialRepository};
     // Keep the process-crash lifecycle test separate from repeated fault-boundary lock cycles.
     static STORAGE_PROCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn task_status_faults_recover_without_losing_markdown_state() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for point in [
+            "write_temp",
+            "write_rename",
+            "task_update_after_source",
+            "index_commit",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            let base = v.create_task("Отчётность".into(), None).unwrap();
+            let due = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+            FAILURE.with(|hook| *hook.borrow_mut() = Some(point.into()));
+            let result = v.change(
+                base.id,
+                base.revision,
+                Change::TaskUpdate {
+                    action_id: base.actions[0].id,
+                    status: Some(TaskStatus::Done),
+                    due: Some(Some(due)),
+                },
+            );
+            FAILURE.with(|hook| *hook.borrow_mut() = None);
+            assert!(result.is_err(), "{point}");
+            drop(v);
+
+            let reopened = Vault::open(d.path()).unwrap();
+            let actual = reopened.get(base.id).unwrap();
+            assert_eq!(actual.body, base.body, "{point}");
+            assert!(
+                actual == base
+                    || (actual.revision == base.revision + 1
+                        && actual.actions[0].status == TaskStatus::Done
+                        && actual.actions[0].due == Some(due)),
+                "{point}"
+            );
+            assert!(reopened.diagnose().healthy(), "{point}");
+            assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, base.id);
+        }
+    }
 
     #[test]
     fn storage_recovery_fault_boundaries_restart_without_silent_loss() {

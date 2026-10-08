@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { TaskItemDto, TaskMutationRequest } from '../../../bindings/types';
 import type { VemiApi, CommandError } from './api';
 import { localError } from './api';
@@ -12,7 +12,7 @@ function shiftDay(days: number) {
 const groups = ['Просрочено', 'Сегодня', 'Предстоящие', 'Без даты', 'Выполненные'] as const;
 
 function TaskCard({ task, api, busy, changed, openSource }: {
-  task: TaskItemDto; api: VemiApi; busy: boolean; changed: () => void; openSource: (id: string) => void;
+  task: TaskItemDto; api: VemiApi; busy: boolean; changed: () => Promise<void>; openSource: (id: string) => void;
 }) {
   const [date, setDate] = useState(task.action.due ?? '');
   const [mutating, setMutating] = useState(false);
@@ -23,7 +23,7 @@ function TaskCard({ task, api, busy, changed, openSource }: {
     try {
       await api.mutateTask({ materialId: task.source.materialId, actionId: task.action.id,
         expectedRevision: task.source.revision, ...change });
-      changed();
+      await changed();
     } catch (cause) { setError(localError(cause)); }
     finally { setMutating(false); }
   }
@@ -45,11 +45,14 @@ function TaskCard({ task, api, busy, changed, openSource }: {
       <button disabled={disabled || !date || date === task.action.due} onClick={() => void mutate({ due: date })}>Сохранить дату</button>
       {task.action.due && <button disabled={disabled} onClick={() => { setDate(''); void mutate({ due: '' }); }}>Без даты</button>}
     </div>
-    {error && <p role="alert" className="error">{error.message}<button disabled={disabled} onClick={changed}>Обновить задачи</button></p>}
+    {error && <p role="alert" className="error">{error.message}<button disabled={disabled} onClick={() => void changed()}>Обновить задачи</button></p>}
   </article>;
 }
 
-export function Tasks({ api, openSource }: { api: VemiApi; openSource: (id: string) => void }) {
+export function Tasks({ api, openSource, externalBusy, registerRefresh }: {
+  api: VemiApi; openSource: (id: string) => void; externalBusy: boolean;
+  registerRefresh: (reload: (() => Promise<void>) | null) => void;
+}) {
   const [items, setItems] = useState<TaskItemDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -58,16 +61,34 @@ export function Tasks({ api, openSource }: { api: VemiApi; openSource: (id: stri
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [today, setToday] = useState(localDay);
+  const refreshSequence = useRef(0);
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     setLoading(true); setFailed(false); setError(null);
-    try { setItems(await api.listTasks()); }
-    catch (cause) { setError(localError(cause)); setFailed(true); }
-    finally { setLoading(false); }
+    try { const next = await api.listTasks(); if (sequence === refreshSequence.current) setItems(next); }
+    catch (cause) { if (sequence === refreshSequence.current) { setError(localError(cause)); setFailed(true); } }
+    finally { if (sequence === refreshSequence.current) setLoading(false); }
   }, [api]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    registerRefresh(refresh); void refresh();
+    const sequence = refreshSequence;
+    return () => { registerRefresh(null); sequence.current++; };
+  }, [refresh, registerRefresh]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const updateDay = () => {
+      const now = new Date(); setToday(localDay(now)); clearTimeout(timer);
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = setTimeout(updateDay, Math.max(1000, nextMidnight.getTime() - now.getTime() + 100));
+    };
+    updateDay();
+    window.addEventListener('focus', updateDay);
+    document.addEventListener('visibilitychange', updateDay);
+    return () => { clearTimeout(timer); window.removeEventListener('focus', updateDay); document.removeEventListener('visibilitychange', updateDay); };
+  }, []);
   const filtered = useMemo(() => items.filter(task => task.action.title.toLocaleLowerCase()
     .includes(query.trim().toLocaleLowerCase())), [items, query]);
-  const today = localDay();
   const grouped = useMemo(() => ({
     'Просрочено': filtered.filter(t => t.action.status === 'open' && !!t.action.due && t.action.due < today),
     'Сегодня': filtered.filter(t => t.action.status === 'open' && t.action.due === today),
@@ -75,6 +96,7 @@ export function Tasks({ api, openSource }: { api: VemiApi; openSource: (id: stri
     'Без даты': filtered.filter(t => t.action.status === 'open' && !t.action.due),
     'Выполненные': filtered.filter(t => t.action.status === 'done'),
   }), [filtered, today]);
+  const controlsBusy = busy || externalBusy || loading;
   async function create(event: FormEvent) {
     event.preventDefault(); const taskTitle = title.trim(); if (!taskTitle) return;
     setBusy(true); setError(null);
@@ -86,9 +108,9 @@ export function Tasks({ api, openSource }: { api: VemiApi; openSource: (id: stri
   }
   return <section aria-label="Задачи" aria-busy={loading}>
     <form className="task-create" onSubmit={event => void create(event)}>
-      <label>Название задачи<input value={title} maxLength={200} disabled={busy} onChange={event => setTitle(event.target.value)} /></label>
-      <label>Дата (необязательно)<input type="date" value={due} disabled={busy} onChange={event => setDue(event.target.value)} /></label>
-      <button className="primary" disabled={busy || !title.trim()}>{busy ? 'Создаём…' : 'Создать задачу'}</button>
+      <label>Название задачи<input value={title} maxLength={200} disabled={controlsBusy} onChange={event => setTitle(event.target.value)} /></label>
+      <label>Дата (необязательно)<input type="date" value={due} disabled={controlsBusy} onChange={event => setDue(event.target.value)} /></label>
+      <button className="primary" disabled={controlsBusy || !title.trim()}>{busy ? 'Создаём…' : 'Создать задачу'}</button>
     </form>
     {error && <div role="alert" className="error">{error.message}<button onClick={() => void refresh()}>Обновить задачи</button></div>}
     <label>Поиск по названию<input aria-label="Поиск задач" value={query} maxLength={200} onChange={event => setQuery(event.target.value)} /></label>
@@ -97,7 +119,7 @@ export function Tasks({ api, openSource }: { api: VemiApi; openSource: (id: stri
     {!loading && !failed && items.length === 0 && <div className="empty"><p>Задач пока нет</p></div>}
     {!loading && !failed && items.length > 0 && filtered.length === 0 && <p role="status">Задачи не найдены.</p>}
     {!loading && !failed && filtered.length > 0 && groups.map(group => grouped[group].length > 0 && <section className="task-group" key={group}>
-      <h2>{group}</h2><div className="task-list">{grouped[group].map(task => <TaskCard key={task.action.id} task={task} api={api} busy={busy} changed={() => void refresh()} openSource={openSource} />)}</div>
+      <h2>{group}</h2><div className="task-list">{grouped[group].map(task => <TaskCard key={task.action.id} task={task} api={api} busy={controlsBusy} changed={refresh} openSource={openSource} />)}</div>
     </section>)}
   </section>;
 }

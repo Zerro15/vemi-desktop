@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
@@ -112,6 +112,67 @@ describe('Alpha local desktop UI', () => {
     await user.click(await screen.findByRole('button', { name: 'Без даты' })); await waitFor(() => expect(m.actions[0].due).toBeNull());
     await user.click(await screen.findByRole('button', { name: 'Source title' }));
     expect(await screen.findByRole('complementary', { name: 'Материал' })).toBeTruthy();
+  });
+  it('refreshes task source metadata and revision after editing its Material', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Old source', category: '', project: 'Old project', tags: ['old'] }, body: 'Edit task' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'source-edit', materialId: m.id, title: 'Edit task', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Old source' }));
+    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'New source');
+    await user.clear(screen.getByLabelText('Проект')); await user.type(screen.getByLabelText('Проект'), 'New project');
+    await user.clear(screen.getByLabelText('Теги через запятую')); await user.type(screen.getByLabelText('Теги через запятую'), 'new');
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    expect(await screen.findByRole('button', { name: 'New source' })).toBeTruthy();
+    expect(screen.getByText(/New project · #new/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(m.revision).toBe(3); expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('keeps task controls disabled until the post-mutation reload supplies a fresh revision', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Two changes' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'two-changes', materialId: m.id, title: 'Two changes', due: null })]; api.items.push(m);
+    const list = api.listTasks.bind(api); let delay = false; let release: (() => void) | undefined;
+    const listSpy = vi.spyOn(api, 'listTasks').mockImplementation(async () => {
+      if (delay) await new Promise<void>(resolve => { release = resolve; });
+      return list();
+    });
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const card = (await screen.findByText('Two changes')).closest('article')!;
+    delay = true; await user.click(within(card).getByRole('button', { name: 'Завтра' }));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    const todayButton = within(card).getByRole('button', { name: 'Сегодня' }) as HTMLButtonElement;
+    expect(todayButton.disabled).toBe(true);
+    fireEvent.click(todayButton); expect(mutateSpy).toHaveBeenCalledTimes(1);
+    delay = false; release?.();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Сегодня' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Сегодня' }));
+    await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('regroups tasks at local midnight and after waking on a later day', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 8, 23, 59, 58));
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Dates' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'due-now', title: 'Due now', due: '2026-10-08' }),
+      action({ id: 'due-later', title: 'Due later', due: '2026-10-10' })]; api.items.push(m);
+    const rendered = render(<App api={api} />);
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Задачи' })); await Promise.resolve(); });
+      expect(within(screen.getByRole('heading', { name: 'Сегодня' }).closest('section')!).getByText('Due now')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(within(screen.getByRole('heading', { name: 'Просрочено' }).closest('section')!).getByText('Due now')).toBeTruthy();
+      expect(within(screen.getByRole('heading', { name: 'Предстоящие' }).closest('section')!).getByText('Due later')).toBeTruthy();
+      vi.setSystemTime(new Date(2026, 9, 11, 9));
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(within(screen.getByRole('heading', { name: 'Просрочено' }).closest('section')!).getByText('Due later')).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'Предстоящие' })).toBeNull();
+    } finally { rendered.unmount(); vi.useRealTimers(); }
   });
   it('creates a source Material and confirmed task from the Tasks screen', async () => {
     const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);

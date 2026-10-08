@@ -43,29 +43,7 @@ impl MaterialRepository for Vault {
         self.list_filtered(offset, limit, false, true)
     }
     fn list_tasks(&self) -> Result<Vec<Material>> {
-        let inner = self.inner.lock();
-        inner.refresh()?;
-        let conn = inner.db.lock();
-        let mut stmt = conn
-            .prepare("SELECT snapshot FROM materials WHERE deleted_at IS NULL ORDER BY id DESC")
-            .map_err(sql_error)?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(sql_error)?;
-        let mut materials = Vec::new();
-        for row in rows {
-            let material: Material = serde_json::from_str(&row.map_err(sql_error)?)
-                .map_err(|_| vemi_core::error::DomainError::Corrupt)?;
-            if material.confirmed.is_some()
-                && material
-                    .actions
-                    .iter()
-                    .any(|action| action.kind == vemi_core::model::ActionKind::Task)
-            {
-                materials.push(material);
-            }
-        }
-        Ok(materials)
+        Vault::list_tasks(self)
     }
     fn read_original(&self, id: Id) -> Result<Vec<u8>> {
         Vault::read_original(self, id)

@@ -39,6 +39,8 @@ export function App({ api }: { api: VemiApi }) {
   const [storageError, setStorageError] = useState('');
   const generation = useRef(0);
   const opening = useRef(0);
+  const taskRefresh = useRef<(() => Promise<void>) | null>(null);
+  const registerTaskRefresh = useCallback((reload: (() => Promise<void>) | null) => { taskRefresh.current = reload; }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
     opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
@@ -71,7 +73,7 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     let active = true;
     let remove: (() => void)[] = [];
-    void api.subscribe(() => { if (active) void refresh(); }, e => { if (active) setError(localError(e)); })
+    void api.subscribe(() => { if (active) { void refresh(); void taskRefresh.current?.(); } }, e => { if (active) setError(localError(e)); })
       .then(fns => { if (active) remove = fns; else fns.forEach(fn => fn()); })
       .catch(e => { if (active) setError(localError(e)); });
     return () => { active = false; remove.forEach(fn => fn()); };
@@ -85,6 +87,7 @@ export function App({ api }: { api: VemiApi }) {
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
+      await taskRefresh.current?.();
       return material;
     } catch (e) { const issue = localError(e); if (issue.code !== 'cancelled') setError(issue); }
     finally { setBusy(false); }
@@ -134,7 +137,7 @@ export function App({ api }: { api: VemiApi }) {
         </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
       </>}
       {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
-      {view === 'Задачи' && <Tasks api={api} openSource={id => void open(id)} />}
+      {view === 'Задачи' && <Tasks api={api} externalBusy={busy} registerRefresh={registerTaskRefresh} openSource={id => void open(id)} />}
       {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p>
         <h3>Резервная копия</h3><p>Выберите папку, где Vemi создаст новую проверенную копию материалов и оригиналов.</p><button className="primary" disabled={storageBusy} onClick={() => void storageAction('backup')}>{storageBusy ? 'Выполняется…' : 'Создать резервную копию'}</button>
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>

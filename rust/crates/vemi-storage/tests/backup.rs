@@ -1,7 +1,7 @@
 use std::fs;
 use vemi_core::{
     id::Id,
-    model::{ActionKind, Analysis, DerivedAction, Memory, Metadata, Policy},
+    model::{ActionKind, Analysis, DerivedAction, Memory, Metadata, Policy, TaskStatus},
     ports::{Change, MaterialRepository},
 };
 use vemi_storage::{
@@ -153,6 +153,108 @@ fn canonical_backup_restore_index_loss_restart_roundtrip() {
             .iter()
             .all(|m| m.id != dead.id)
     );
+}
+
+#[test]
+fn completed_task_survives_backup_restore_doctor_and_fts_rebuild() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("vault");
+    let v = Vault::open(&root).unwrap();
+    let created = v
+        .create_task(
+            "Отчётность".into(),
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap()),
+        )
+        .unwrap();
+    let due = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+    let done = v
+        .change(
+            created.id,
+            created.revision,
+            Change::TaskUpdate {
+                action_id: created.actions[0].id,
+                status: Some(TaskStatus::Done),
+                due: Some(Some(due)),
+            },
+        )
+        .unwrap();
+    let source = format!("materials/{}/source.md", created.id);
+    let original = fs::read(root.join(&source)).unwrap();
+    assert_eq!(v.search("отчет", 10).unwrap()[0].id, created.id);
+    assert!(v.diagnose().healthy());
+    drop(v);
+
+    let backup_dir = d.path().join("backup");
+    backup(&root, &backup_dir).unwrap();
+    let restored = d.path().join("restored");
+    restore(&backup_dir, &restored).unwrap();
+    let r = Vault::open(&restored).unwrap();
+    assert_eq!(r.get(created.id).unwrap(), done);
+    assert_eq!(r.list_tasks().unwrap(), vec![done.clone()]);
+    assert_eq!(r.search("отчет", 10).unwrap()[0].id, created.id);
+    assert!(r.diagnose().healthy());
+    assert_eq!(fs::read(restored.join(&source)).unwrap(), original);
+    drop(r);
+
+    fs::remove_file(restored.join("index.sqlite3")).unwrap();
+    let rebuilt = Vault::open(&restored).unwrap();
+    assert_eq!(rebuilt.get(created.id).unwrap(), done);
+    assert_eq!(rebuilt.search("отчет", 10).unwrap()[0].id, created.id);
+    assert!(rebuilt.diagnose().healthy());
+    assert_eq!(fs::read(restored.join(source)).unwrap(), original);
+}
+
+#[test]
+fn legacy_vault_requires_verified_migration_before_completing_task() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("vault");
+    let v = Vault::open(&root).unwrap();
+    let task = v.create_task("Старый Vault".into(), None).unwrap();
+    let source = root.join(format!("materials/{}/source.md", task.id));
+    drop(v);
+    fs::remove_file(root.join("vault.json")).unwrap();
+    let original = fs::read(&source).unwrap();
+
+    let legacy = Vault::open(&root).unwrap();
+    assert!(
+        legacy
+            .change(
+                task.id,
+                task.revision,
+                Change::TaskUpdate {
+                    action_id: task.actions[0].id,
+                    status: Some(TaskStatus::Done),
+                    due: None,
+                },
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(legacy.get(task.id).unwrap(), task);
+    drop(legacy);
+
+    let verified_backup = d.path().join("legacy-backup");
+    vemi_storage::backup::migrate_legacy(&root, &verified_backup).unwrap();
+    assert!(verified_backup.join("backup-manifest.json").exists());
+    let migrated = Vault::open(&root).unwrap();
+    let done = migrated
+        .change(
+            task.id,
+            task.revision,
+            Change::TaskUpdate {
+                action_id: task.actions[0].id,
+                status: Some(TaskStatus::Done),
+                due: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        fs::read_to_string(root.join("vault.json"))
+            .unwrap()
+            .contains("\"materialFormatVersion\": 2")
+    );
+    drop(migrated);
+    assert_eq!(Vault::open(&root).unwrap().get(task.id).unwrap(), done);
 }
 
 #[test]
