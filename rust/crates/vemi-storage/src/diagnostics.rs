@@ -1,9 +1,9 @@
 //! Read-only diagnostics. Never opens Vault or runs migrations/automatic repair.
 use crate::{
     recovery::hash_file,
-    vault::{managed, parse_document, reject_link},
+    vault::{managed, normalize_search_text, parse_document, reject_link},
 };
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -527,6 +527,22 @@ fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
             );
             return Ok(());
         }
+        let fts_version: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key='fts_content_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if fts_version.as_deref().is_some_and(|v| v != "1") {
+            report.add(
+                "ERROR",
+                "index_future_version",
+                None,
+                "Будущая версия FTS индекса; этой программой repair запрещён.",
+            );
+            return Ok(());
+        }
         let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         if integrity != "ok" {
             report.add(
@@ -595,7 +611,17 @@ fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
                         m.metadata.project,
                         m.metadata.tags.join(" ")
                     );
-                    if title != m.metadata.title
+                    let (expected_title, expected_body, expected_metadata) =
+                        if fts_version.is_some() {
+                            (
+                                normalize_search_text(&m.metadata.title),
+                                normalize_search_text(&expected_body),
+                                normalize_search_text(&expected_metadata),
+                            )
+                        } else {
+                            (m.metadata.title.clone(), expected_body, expected_metadata)
+                        };
+                    if title != expected_title
                         || body != expected_body
                         || metadata != expected_metadata
                     {

@@ -20,7 +20,7 @@ React получает VemiApi через prop и не зависит от тр�
 | delete_material | id, expectedRevision → tombstone; originals retained |
 | confirm_material | id, expectedRevision, user text/metadata/actions → Memory |
 | reanalyze_material | id, expectedRevision → analysis only; user values retained |
-| search_materials | quoted FTS literal, limit → items; no semantic model |
+| search_materials | literal FTS phrase with prefix on the last token (≥3 Unicode letters/digits), limit → items; shorter final tokens use exact search; no semantic model |
 | get_storage_policy / set_storage_policy | policy snapshot/revision; independent consent flags |
 | request_ai_processing | Local Noop; Cloud permission_denied or not_supported |
 | inspect_original | id → name/byte count/optional ≤4 KiB escaped text preview; no arbitrary paths |
@@ -35,6 +35,8 @@ PDF/image originals не передаются целиком в JSON и не и�
 Mutations CAS: stale revision → conflict; UI предлагает reload без перезаписи правок.
 Pagination: full page имеет possible nextOffset; пустая следующая страница завершает список.
 Search ограничен 100 results в foundation. Provider labels честно отличают Noop от модели.
+Поиск применяет NFC и нормализует `ё/Ё` в `е/Е` в запросе и производном FTS индексе. Пустой ввод
+или ввод без слов возвращает пустой список; пользовательские FTS операторы не исполняются.
 
 События native bridge: `material:changed`, `analysis:ready` → MaterialChanged{id,revision};
 `error` → CommandError. `sync:progress` → SyncProgress зарезервирован; fake progress не emit.
