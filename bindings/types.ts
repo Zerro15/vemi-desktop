@@ -66,14 +66,17 @@ export type CommandRequest = { command: "capture_text"; payload: CaptureTextRequ
 
 export type CommandResponse = { type: "material"; data: MaterialDto } | { type: "materials"; data: MaterialPage } | { type: "policy"; data: PolicySnapshot } | { type: "status"; data: StatusDto } | { type: "original"; data: OriginalInfo } | { type: "tasks"; data: TaskItemDto[] };
 
-export type CreateTaskRequest = { title: string, due?: string | null };
-
 export type ConfirmRequest = {
 	id: string,
 	expectedRevision: number,
 	text: string,
 	metadata: MetadataDto,
 	actions: ActionInput[],
+};
+
+export type CreateTaskRequest = {
+	title: string,
+	due?: string | null,
 };
 
 export type ErrorCode = "not_found" | "invalid" | "conflict" | "storage" | "corrupt" | "missing_original" | "permission_denied" | "not_supported" | "cancelled";
@@ -200,11 +203,27 @@ export type SyncProgress = {
 
 export type SyncStateDto = "local" | "dirty" | "synced";
 
-export type TaskItemDto = { action: ActionDto, source: TaskSourceDto };
+export type TaskItemDto = {
+	action: ActionDto,
+	source: TaskSourceDto,
+};
 
-export type TaskMutationRequest = { materialId: string, actionId: string, expectedRevision: number, status?: TaskStatusDto | null, due?: string | null };
+export type TaskMutationRequest = {
+	materialId: string,
+	actionId: string,
+	expectedRevision: number,
+	status?: TaskStatusDto | null,
+	/**  Omitted = unchanged, empty string = clear due, date = set due. */
+	due?: string | null,
+};
 
-export type TaskSourceDto = { materialId: string, title: string, project: string, tags: string[], revision: number };
+export type TaskSourceDto = {
+	materialId: string,
+	title: string,
+	project: string,
+	tags: string[],
+	revision: number,
+};
 
 export type TaskStatusDto = "open" | "done";
 
