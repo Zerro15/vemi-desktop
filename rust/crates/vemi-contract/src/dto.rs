@@ -411,6 +411,51 @@ pub enum CommandRequest {
     CreateTask(CreateTaskRequest),
     Status,
 }
+impl CommandRequest {
+    pub fn changes_material(&self) -> bool {
+        matches!(
+            self,
+            Self::CaptureText(_)
+                | Self::CaptureUrl(_)
+                | Self::CaptureFile(_)
+                | Self::UpdateMaterial(_)
+                | Self::DeleteMaterial(_)
+                | Self::ConfirmMaterial(_)
+                | Self::ReanalyzeMaterial(_)
+                | Self::SetStoragePolicy(_)
+                | Self::RequestAiProcessing(_)
+                | Self::MutateTask(_)
+                | Self::CreateTask(_)
+        )
+    }
+}
+
+#[cfg(test)]
+mod task_event_tests {
+    use super::*;
+
+    #[test]
+    fn task_commands_are_material_changes() {
+        assert!(
+            CommandRequest::CreateTask(CreateTaskRequest {
+                title: "Task".into(),
+                due: None,
+            })
+            .changes_material()
+        );
+        assert!(
+            CommandRequest::MutateTask(TaskMutationRequest {
+                material_id: "material".into(),
+                action_id: "action".into(),
+                expected_revision: 1,
+                status: None,
+                due: Some("2026-10-10".into()),
+            })
+            .changes_material()
+        );
+        assert!(!CommandRequest::ListTasks.changes_material());
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MaterialPage {

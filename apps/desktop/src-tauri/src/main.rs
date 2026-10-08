@@ -37,6 +37,9 @@ fn storage_finding(code: &str, severity: &str) -> StorageFinding {
         "vault_unavailable" | "vault_format" | "restore_incomplete" => {
             "Не удалось полностью проверить хранилище".to_string()
         }
+        "task_format_mismatch" => {
+            "Статус задачи требует миграции Vault с резервной копией".to_string()
+        }
         _ => "Есть дополнительные файлы, требующие внимания".to_string(),
     };
     StorageFinding {
@@ -122,18 +125,7 @@ async fn vemi_command(
 ) -> Result<CommandResponse, CommandError> {
     let app = state.app.clone()?;
     let is_file = matches!(&request, CommandRequest::CaptureFile(_));
-    let changed = matches!(
-        &request,
-        CommandRequest::CaptureText(_)
-            | CommandRequest::CaptureUrl(_)
-            | CommandRequest::CaptureFile(_)
-            | CommandRequest::UpdateMaterial(_)
-            | CommandRequest::DeleteMaterial(_)
-            | CommandRequest::ConfirmMaterial(_)
-            | CommandRequest::ReanalyzeMaterial(_)
-            | CommandRequest::SetStoragePolicy(_)
-            | CommandRequest::RequestAiProcessing(_)
-    );
+    let changed = request.changes_material();
     let analysis = matches!(
         &request,
         CommandRequest::ReanalyzeMaterial(_) | CommandRequest::RequestAiProcessing(_)

@@ -2,6 +2,15 @@ use crate::vault::{atomic_write, managed};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Read, path::Path};
 use vemi_core::error::{DomainError, Result};
+use vemi_core::model::{Material, TaskStatus};
+
+pub(crate) fn needs_task_state_v2(material: &Material) -> bool {
+    material
+        .actions
+        .iter()
+        .chain(&material.analysis.suggested_actions)
+        .any(|action| action.status == TaskStatus::Done)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,7 +42,9 @@ pub(crate) fn check(root: &Path) -> Result<Option<VaultFormat>> {
 }
 pub(crate) fn mark_task_state_v2(root: &Path) -> Result<()> {
     let path = managed(root, "vault.json")?;
-    let mut version = check(root)?.ok_or(DomainError::Corrupt)?;
+    let mut version = check(root)?.ok_or_else(|| {
+        DomainError::Invalid("Для Task status нужен migrate-format с резервной копией".into())
+    })?;
     if version.material_format_version < 2 {
         version.material_format_version = 2;
         let bytes = serde_json::to_vec_pretty(&version).map_err(|_| DomainError::Corrupt)?;

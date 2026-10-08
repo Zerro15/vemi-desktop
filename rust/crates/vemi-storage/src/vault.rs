@@ -392,6 +392,9 @@ impl Inner {
         }
         // No source writes until the complete scan and all parses succeeded.
         fault("scan_apply")?;
+        if snapshots.iter().any(crate::format::needs_task_state_v2) {
+            crate::format::mark_task_state_v2(&self.root)?;
+        }
         for m in &normalize_sources {
             self.write(m)?;
         }
@@ -804,10 +807,7 @@ impl Vault {
         }
         m.bump(Utc::now())?;
         m.validate()?;
-        if m.actions
-            .iter()
-            .any(|a| a.status == vemi_core::model::TaskStatus::Done)
-        {
+        if crate::format::needs_task_state_v2(&m) {
             crate::format::mark_task_state_v2(&inner.root)?;
         }
         inner.save(&m, action)?;
@@ -951,6 +951,50 @@ mod tests {
             );
             assert!(reopened.diagnose().healthy(), "{point}");
             assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, base.id);
+        }
+    }
+
+    #[test]
+    fn interrupted_marker_upgrade_retries_without_changing_task_source() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for point in ["write_temp", "write_rename"] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            let task = v.create_task("Отчётность".into(), None).unwrap();
+            let done = v
+                .change(
+                    task.id,
+                    task.revision,
+                    Change::TaskUpdate {
+                        action_id: task.actions[0].id,
+                        status: Some(TaskStatus::Done),
+                        due: None,
+                    },
+                )
+                .unwrap();
+            let source = d.path().join(format!("materials/{}/source.md", task.id));
+            let original = fs::read(&source).unwrap();
+            drop(v);
+            let marker = d.path().join("vault.json");
+            let v1 = b"{\"formatVersion\":1,\"materialFormatVersion\":1}\n";
+            fs::write(&marker, v1).unwrap();
+
+            FAILURE.with(|hook| *hook.borrow_mut() = Some(point.into()));
+            let failed = Vault::open(d.path());
+            FAILURE.with(|hook| *hook.borrow_mut() = None);
+            assert!(failed.is_err(), "{point}");
+            let version = crate::format::check(d.path()).unwrap().unwrap();
+            assert_eq!(
+                version.material_format_version,
+                if point == "write_temp" { 1 } else { 2 },
+                "{point}"
+            );
+            assert_eq!(fs::read(&source).unwrap(), original, "{point}");
+
+            let reopened = Vault::open(d.path()).unwrap();
+            assert_eq!(reopened.get(task.id).unwrap(), done);
+            assert!(reopened.diagnose().healthy());
+            assert_eq!(fs::read(&source).unwrap(), original);
         }
     }
 
