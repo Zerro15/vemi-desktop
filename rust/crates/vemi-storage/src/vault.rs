@@ -1,13 +1,15 @@
 use crate::db::Db;
 use chrono::Utc;
 use parking_lot::Mutex;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
@@ -16,6 +18,56 @@ use vemi_core::{
 };
 
 const DOCUMENT_LIMIT: u64 = 4 * 1024 * 1024;
+const FTS_CONTENT_VERSION: &str = "1";
+
+pub(crate) fn normalize_search_text(text: &str) -> String {
+    text.nfc()
+        .map(|ch| match ch {
+            'ё' => 'е',
+            'Ё' => 'Е',
+            _ => ch,
+        })
+        .collect()
+}
+
+fn prefix_query(query: &str) -> Option<String> {
+    let normalized = normalize_search_text(query);
+    // unicode61 uses L*/N*/Co plus these diacritics inside a token. The latter
+    // fold away, so they must not count toward the minimum prefix length.
+    let mut last_token_len = 0;
+    for ch in normalized.chars().rev() {
+        if matches!(
+            ch.general_category_group(),
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+        ) || ch.general_category() == GeneralCategory::PrivateUse
+        {
+            last_token_len += 1;
+        } else if unicode61_diacritic(ch) {
+            continue;
+        } else if last_token_len > 0 {
+            break;
+        }
+    }
+    if last_token_len == 0 {
+        return None;
+    }
+    let literal = format!("\"{}\"", normalized.replace('"', "\"\""));
+    // Short terms keep exact-token search; broad one/two-character prefixes are expensive.
+    Some(if last_token_len >= 3 {
+        format!("{literal}*")
+    } else {
+        literal
+    })
+}
+
+// The unicode61 diacritic bitset in SQLite's bundled FTS5 tokenizer.
+fn unicode61_diacritic(ch: char) -> bool {
+    match ch as u32 {
+        768..=799 => 0x0802_9FDFu32 & (1 << (ch as u32 - 768)) != 0,
+        800..=817 => 0x0003_61F8u32 & (1 << (ch as u32 - 800)) != 0,
+        _ => false,
+    }
+}
 pub struct Vault {
     inner: Mutex<Inner>,
 }
@@ -218,9 +270,12 @@ impl Inner {
                 insert_fts
                     .execute(params![
                         id,
-                        m.metadata.title,
-                        format!("{}\n{memory}\n{}", m.body, m.extracted_text),
-                        meta
+                        normalize_search_text(&m.metadata.title),
+                        normalize_search_text(&format!(
+                            "{}\n{memory}\n{}",
+                            m.body, m.extracted_text
+                        )),
+                        normalize_search_text(&meta)
                     ])
                     .map_err(sql_error)?;
             }
@@ -228,6 +283,24 @@ impl Inner {
         Ok(())
     }
     fn refresh(&self) -> Result<()> {
+        let fts_version: Option<String> = self
+            .db
+            .lock()
+            .query_row(
+                "SELECT value FROM settings WHERE key='fts_content_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        if fts_version
+            .as_deref()
+            .is_some_and(|v| v != FTS_CONTENT_VERSION)
+        {
+            return Err(DomainError::Invalid(
+                "Неизвестная версия FTS индекса".into(),
+            ));
+        }
         let base = managed(&self.root, "materials")?;
         let mut snapshots = vec![];
         let mut normalize_sources = vec![];
@@ -328,7 +401,23 @@ impl Inner {
             }
         }
         self.db.transaction(&mut || {
-            Self::index_many(&self.db.lock(), changed.iter().copied())?;
+            if fts_version.is_none() {
+                // Old indexes contain unnormalized ё. Rebuild from validated sources atomically.
+                self.db
+                    .lock()
+                    .execute("DELETE FROM material_fts", [])
+                    .map_err(sql_error)?;
+                Self::index_many(&self.db.lock(), snapshots.iter())?;
+                self.db
+                    .lock()
+                    .execute(
+                        "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1)",
+                        [FTS_CONTENT_VERSION],
+                    )
+                    .map_err(sql_error)?;
+            } else {
+                Self::index_many(&self.db.lock(), changed.iter().copied())?;
+            }
             fault("scan_commit")?;
             Ok(())
         })
@@ -607,13 +696,12 @@ impl Vault {
                 "Query до 500 bytes; limit 1–100".into(),
             ));
         }
-        if query.trim().is_empty() {
+        let Some(literal) = prefix_query(query) else {
             return Ok(vec![]);
-        }
+        };
         let inner = self.inner.lock();
         inner.refresh()?;
         let conn = inner.db.lock();
-        let literal = format!("\"{}\"", query.replace('"', "\"\""));
         let mut stmt=conn.prepare("SELECT m.snapshot FROM material_fts f JOIN materials m ON m.id=f.material_id WHERE material_fts MATCH ?1 AND m.deleted_at IS NULL ORDER BY rank LIMIT ?2").map_err(sql_error)?;
         let rows = stmt
             .query_map(params![literal, limit], |r| r.get::<_, String>(0))
@@ -725,6 +813,14 @@ impl Vault {
                     .collect::<Result<Vec<_>>>()?
             };
             Inner::index_many(&inner.db.lock(), snapshots.iter())?;
+            inner
+                .db
+                .lock()
+                .execute(
+                    "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [FTS_CONTENT_VERSION],
+                )
+                .map_err(sql_error)?;
             Ok(())
         })
     }

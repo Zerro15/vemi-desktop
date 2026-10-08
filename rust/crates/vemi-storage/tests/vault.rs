@@ -316,6 +316,130 @@ fn rebuild_index_from_files() {
     assert_eq!(v.get(m.id).unwrap(), m);
     assert_eq!(v.search("truth", 10).unwrap().len(), 1);
 }
+
+#[test]
+fn prefix_search_normalizes_russian_and_keeps_phrase_order() {
+    let (d, v) = vault();
+    let words = ["Отчёт", "Отчёта", "Отчётность"];
+    let ids: std::collections::HashSet<_> = words
+        .iter()
+        .map(|word| {
+            v.capture_text(meta(word), format!("Нужный {word}"))
+                .unwrap()
+                .id
+        })
+        .collect();
+    for query in ["отчё", "отчет", "ОТЧЁ"] {
+        let found: std::collections::HashSet<_> = v
+            .search(query, 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(found, ids, "query: {query}");
+    }
+    assert_eq!(v.search("нужный отчё", 10).unwrap().len(), 3);
+    assert!(v.search("отчё нужный", 10).unwrap().is_empty());
+    assert_eq!(v.search("нужный отчё", 1).unwrap().len(), 1);
+    assert!(v.search("тчёт", 10).unwrap().is_empty());
+
+    let unicode = v
+        .capture_text(meta("中文文档"), "Straße café".into())
+        .unwrap();
+    assert_eq!(v.search("中文文", 10).unwrap()[0].id, unicode.id);
+    assert_eq!(v.search("stra", 10).unwrap()[0].id, unicode.id);
+    assert_eq!(v.search("caf", 10).unwrap()[0].id, unicode.id);
+    let decomposed = v
+        .capture_text(meta("cafe\u{301}slong"), "Unicode NFC".into())
+        .unwrap();
+    assert_eq!(v.search("cafe\u{301}s", 10).unwrap()[0].id, decomposed.id);
+
+    let deleted = v
+        .capture_text(meta("Удалить"), "Отчёт удалён".into())
+        .unwrap();
+    v.soft_delete(deleted.id, 1).unwrap();
+    assert_eq!(v.search("отчё", 10).unwrap().len(), 3);
+    assert!(
+        fs::read_to_string(source(&d, deleted.id))
+            .unwrap()
+            .contains("Отчёт")
+    );
+}
+
+#[test]
+fn prefix_search_quotes_operators_and_limits_short_queries() {
+    let (_d, v) = vault();
+    let exact = v.capture_text(meta("AI"), "alpha beta".into()).unwrap();
+    v.capture_text(meta("AID"), "gamma".into()).unwrap();
+    assert_eq!(v.search("AI", 10).unwrap()[0].id, exact.id);
+    assert_eq!(v.search("AI", 10).unwrap().len(), 1);
+    for query in [
+        "",
+        "  ",
+        "*",
+        "\"",
+        "NEAR(foo)",
+        "alpha OR gamma",
+        "alpha* gamma",
+    ] {
+        assert!(v.search(query, 10).unwrap().is_empty(), "query: {query}");
+    }
+    assert_eq!(v.search("alpha \"beta\"", 10).unwrap()[0].id, exact.id);
+    assert!(v.search("a\u{345}\u{345}", 10).unwrap().is_empty());
+    v.capture_text(meta("abcdef"), "symbol guard".into())
+        .unwrap();
+    assert!(v.search("ab\u{24b6}", 10).unwrap().is_empty());
+    assert_eq!(
+        v.search("ab\u{301}c", 10).unwrap()[0].metadata.title,
+        "abcdef"
+    );
+    v.capture_text(meta("alpha abe xlong"), "separator".into())
+        .unwrap();
+    assert!(v.search("alpha abe\u{345}x", 10).unwrap().is_empty());
+    assert!(matches!(
+        v.search(&"a".repeat(501), 10),
+        Err(DomainError::Invalid(_))
+    ));
+    assert!(matches!(v.search("alpha", 0), Err(DomainError::Invalid(_))));
+    assert!(matches!(
+        v.search("alpha", 101),
+        Err(DomainError::Invalid(_))
+    ));
+}
+
+#[test]
+fn old_fts_index_is_rebuilt_from_unchanged_markdown_on_open() {
+    let (d, v) = vault();
+    let m = v
+        .capture_text(meta("Отчёт"), "Документы и отчётность".into())
+        .unwrap();
+    let original = fs::read(source(&d, m.id)).unwrap();
+    drop(v);
+    let conn = rusqlite::Connection::open(d.path().join("index.sqlite3")).unwrap();
+    conn.execute("DELETE FROM settings WHERE key='fts_content_version'", [])
+        .unwrap();
+    conn.execute(
+        "UPDATE material_fts SET title='Отчёт', body='Документы и отчётность\n\n' WHERE material_id=?1",
+        [m.id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(vemi_storage::diagnostics::doctor(d.path()).healthy());
+
+    let reopened = Vault::open(d.path()).unwrap();
+    assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, m.id);
+    assert_eq!(reopened.search("докум", 10).unwrap()[0].id, m.id);
+    assert_eq!(fs::read(source(&d, m.id)).unwrap(), original);
+    assert!(vemi_storage::diagnostics::doctor(d.path()).healthy());
+    reopened.reindex().unwrap();
+    assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, m.id);
+    assert_eq!(fs::read(source(&d, m.id)).unwrap(), original);
+    drop(reopened);
+    fs::remove_file(d.path().join("index.sqlite3")).unwrap();
+    let rebuilt = Vault::open(d.path()).unwrap();
+    assert_eq!(rebuilt.search("отчет", 10).unwrap()[0].id, m.id);
+    assert_eq!(fs::read(source(&d, m.id)).unwrap(), original);
+}
 #[test]
 fn malformed_document_never_silently_overwritten() {
     let (d, v) = vault();
