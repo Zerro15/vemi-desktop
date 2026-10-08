@@ -9,7 +9,7 @@ use vemi_app::App;
 use vemi_core::{
     error::DomainError,
     id::Id,
-    model::{ActionDraft, TaskStatus},
+    model::{ActionDraft, Material, TaskStatus},
     ports::Capture,
 };
 fn id(value: &str) -> Result<Id, CommandError> {
@@ -32,6 +32,19 @@ fn parse_instant(value: &str) -> Result<DateTime<Utc>, CommandError> {
     DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
         .map_err(|_| DomainError::Invalid("Неверное время действия".into()).into())
+}
+fn task_items_from_materials(materials: Vec<Material>) -> Vec<TaskItemDto> {
+    materials
+        .into_iter()
+        .flat_map(|material| {
+            let source = TaskSourceDto::from_material(&material);
+            material
+                .actions
+                .into_iter()
+                .filter(|action| action.kind == vemi_core::model::ActionKind::Task)
+                .map(move |action| TaskItemDto::from_source(source.clone(), action))
+        })
+        .collect()
 }
 pub fn dispatch(
     app: &App,
@@ -87,19 +100,7 @@ pub fn dispatch(
             }));
         }
         CommandRequest::ListTasks => {
-            let tasks = app
-                .list_tasks()?
-                .into_iter()
-                .flat_map(|material| {
-                    let source = material.clone();
-                    material
-                        .actions
-                        .into_iter()
-                        .filter(|a| a.kind == vemi_core::model::ActionKind::Task)
-                        .map(move |action| TaskItemDto::from_material(source.clone(), action))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let tasks = task_items_from_materials(app.list_tasks()?);
             return Ok(CommandResponse::Tasks(tasks));
         }
         CommandRequest::MutateTask(r) => {
