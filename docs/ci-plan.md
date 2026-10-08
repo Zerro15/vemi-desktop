@@ -1,9 +1,14 @@
 # План проверок
 
-Checks выполняет docs validation, Rust fmt/clippy/tests на Linux/Windows,
-byte-exact generated contract check, UI lint/typecheck/tests/build и native Windows
-fmt/clippy/tests/no-bundle debug build. Workflow `.github/workflows/checks.yml`.
-Native offline smoke выполняется отдельно реальным Windows окном по
+Workflow `.github/workflows/checks.yml` автоматически выполняет `docs`, `ui` и
+`rust-linux` на repo-scoped self-hosted runner `vemi-home` для human PR из этого же
+репозитория и push в `main`. PR из external fork и PR, созданные bot actor, на
+persistent home-server не запускаются. Feature-branch push не запускает CI.
+
+`rust-windows` остаётся manual-only через `workflow_dispatch` на `windows-latest`.
+`windows-desktop` (включая MSI build) также доступен только через
+`workflow_dispatch`; это не эквивалент автоматическому Windows gate. Native offline
+smoke остаётся отдельной ручной проверкой реальным Windows окном по
 [desktop-development.md](desktop-development.md), с screenshots/JSON evidence.
 
 При настройке 2026-10-01 GitHub branch protection API вернул 403: private repo требует

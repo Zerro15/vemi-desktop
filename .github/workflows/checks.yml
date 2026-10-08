@@ -1,5 +1,10 @@
 name: Checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 env:
@@ -7,7 +12,14 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   docs:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !endsWith(github.actor, '[bot]')
+      )
     runs-on: [self-hosted, linux, x64, vemi-home]
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +31,14 @@ jobs:
       - run: node scripts/check-docs.mjs
       - run: git diff --check
   rust-linux:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !endsWith(github.actor, '[bot]')
+      )
     runs-on: [self-hosted, linux, x64, vemi-home]
     defaults:
       run:
@@ -70,7 +89,14 @@ jobs:
           path: rust/target/debug/vemi-dev.exe
           if-no-files-found: error
   ui:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !endsWith(github.actor, '[bot]')
+      )
     runs-on: [self-hosted, linux, x64, vemi-home]
     defaults:
       run:
