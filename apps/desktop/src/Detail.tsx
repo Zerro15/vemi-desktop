@@ -1,8 +1,80 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { VemiApi, MaterialDto, ActionInput } from './api';
 import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
+
+type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'>;
+const MAX_ACTIONS = 100;
+type SuggestionDraft = { choices: Record<string, boolean> };
+
+function actionKey(action: ActionWithDates) {
+  return [action.kind, action.title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase(),
+    action.due ?? '', action.start ?? '', action.end ?? ''].join('\u0000');
+}
+
+function selectActions(existing: ActionWithDates[], suggestions: ActionWithDates[], choices: Record<string, boolean>, manual?: ActionInput) {
+  const actions: ActionInput[] = [];
+  const seen = new Set(existing.map(actionKey));
+  const selectedKeys = new Set<string>();
+  existing.forEach(action => actions.push(toActionInput(action)));
+  const append = (action: ActionInput) => {
+    const key = actionKey(action);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    actions.push(action);
+    return true;
+  };
+  const existingKeys = new Set(existing.map(actionKey));
+  const uniqueSuggestions = new Map<string, ActionWithDates>();
+  suggestions.forEach(action => {
+    const key = actionKey(action);
+    if (!uniqueSuggestions.has(key)) uniqueSuggestions.set(key, action);
+  });
+
+  for (const [key, action] of uniqueSuggestions) {
+    if (choices[key] === true) {
+      selectedKeys.add(key);
+      append(toActionInput(action));
+    }
+  }
+  if (manual?.title.trim()) append(manual);
+
+  for (const [key, action] of uniqueSuggestions) {
+    if (choices[key] === false || selectedKeys.has(key) || (action.confidence ?? 0) < 70) continue;
+    if (seen.has(key)) {
+      selectedKeys.add(key);
+      continue;
+    }
+    if (actions.length >= MAX_ACTIONS) continue;
+    append(toActionInput(action));
+    selectedKeys.add(key);
+  }
+  return { actions, selectedKeys, existingKeys };
+}
+
+function actionDate(action: ActionWithDates) {
+  if (action.kind === 'task' && action.due) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(action.due);
+    return match ? `до ${match[3]}.${match[2]}.${match[1]}` : `до ${action.due}`;
+  }
+  if (action.kind !== 'event' || !action.start) return '';
+  const format = (value: string) => new Intl.DateTimeFormat('ru-RU', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
+  }).format(new Date(value));
+  return action.end ? `${format(action.start)} – ${format(action.end)}` : format(action.start);
+}
+
+function confidenceLabel(confidence: number) {
+  if (confidence >= 80) return 'Высокая уверенность';
+  if (confidence >= 60) return 'Средняя уверенность';
+  return 'Низкая уверенность';
+}
+
+function toActionInput(action: ActionWithDates): ActionInput {
+  return { kind: action.kind, title: action.title, due: action.due, start: action.start,
+    end: action.end, confidence: action.confidence, evidence: action.evidence };
+}
 
 export function Detail({ material: m, api, busy, operate, close, report, refreshed }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
@@ -13,6 +85,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
     actionKind: 'task' as ActionInput['kind'], actionTitle: '', revision: m.revision });
   const [draft, setDraft, failed] = useDraft(`vemi.material.${m.id}`, saved());
+  const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [discarding, setDiscarding] = useState(false);
@@ -20,6 +93,19 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   useEffect(() => { heading.current?.focus(); }, []);
   const mutation = { id: m.id, expectedRevision: draft.revision };
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
+  const suggestions = m.analysis.suggestedActions;
+  const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
+    ? suggestionDraft.choices : {}, [suggestionDraft.choices]);
+  useEffect(() => {
+    const currentKeys = new Set(suggestions.map(actionKey));
+    const next = Object.fromEntries(Object.entries(choices).filter(([key, value]) => currentKeys.has(key) && typeof value === 'boolean'));
+    if (Object.keys(next).length !== Object.keys(choices).length) setSuggestionDraft({ choices: next });
+  }, [suggestions, choices, setSuggestionDraft]);
+  const manualAction: ActionInput | undefined = draft.actionTitle.trim()
+    ? { kind: draft.actionKind, title: draft.actionTitle.trim() } : undefined;
+  const selection = selectActions(m.actions, suggestions, choices, manualAction);
+  const actionLimitExceeded = selection.actions.length > MAX_ACTIONS;
+  const actionLimitReached = selection.actions.length === MAX_ACTIONS;
   const pdfTextStatus = {
     not_applicable: '', pending: 'Текст PDF ещё не обработан.', extracted: 'Текст PDF добавлен в локальный поиск.',
     no_text: 'В PDF не найден текстовый слой. Сканированные страницы без OCR не ищутся.',
@@ -27,8 +113,9 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     failed: 'Не удалось извлечь текст PDF; оригинал сохранён.',
   }[m.pdfTextStatus];
   async function save(confirm = false) {
+    if (confirm && actionLimitExceeded) return;
     const result = await operate(() => confirm
-      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: [...m.actions.map(a => ({ kind: a.kind, title: a.title })), ...(draft.actionTitle.trim() ? [{ kind: draft.actionKind, title: draft.actionTitle.trim() }] : [])] })
+      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: selection.actions })
       : api.updateMaterial({ ...mutation, metadata }));
     if (result) setDraft({ ...draft, revision: result.revision, actionTitle: confirm ? '' : draft.actionTitle });
   }
@@ -40,6 +127,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
         actionKind: 'task', actionTitle: '', revision: fresh.revision });
+      setSuggestionDraft({ choices: {} });
       setDiscarding(false);
     } catch (e) { report(e); }
   }
@@ -49,6 +137,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     <h2 ref={heading} tabIndex={-1}>{m.metadata.title}</h2>
     {m.kind === 'pdf' && <p role="status" className="hint">{pdfTextStatus}</p>}
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
+    {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
@@ -62,12 +151,35 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       <h3>{m.confirmed ? 'Сохранено в памяти' : 'Что сохранить в памяти?'}</h3>
       <p className="hint">Вы решаете, что запомнить. Текст и теги можно уточнить перед подтверждением.</p>
       <label>Текст памяти<textarea aria-label="Текст памяти" maxLength={1024 * 1024} value={draft.memory} onChange={e => setDraft({ ...draft, memory: e.target.value })} /></label>
-      {m.actions.map(a => <p key={a.id}>{ { task: 'Задача', event: 'Событие', note: 'Заметка' }[a.kind] }: {a.title}</p>)}
+      {m.actions.map(a => <p key={a.id}>{ { task: 'Задача', event: 'Событие', note: 'Заметка' }[a.kind] }: {a.title}{actionDate(a) && <> · {actionDate(a)}</>}</p>)}
+      {suggestions.length > 0 && <section aria-label="Предложенные действия">
+        <h4>Предложенные действия</h4>
+        <ul>{suggestions.map((action, index) => {
+          const key = actionKey(action);
+          const type = { task: 'Задача', event: 'Событие', note: 'Заметка' }[action.kind];
+          const formattedDate = actionDate(action);
+          return <li key={`${key}-${index}`}>
+            <strong>{type}: {action.title}</strong>
+            {formattedDate && <span> · {formattedDate}</span>}
+            <p className="hint">{confidenceLabel(action.confidence)}</p>
+            {(() => {
+              const checked = selection.existingKeys.has(key) || selection.selectedKeys.has(key);
+              const alreadyStored = selection.existingKeys.has(key);
+              const disabled = busy || alreadyStored || (!checked && selection.actions.length >= MAX_ACTIONS);
+              return <label><input type="checkbox" checked={checked} disabled={disabled}
+                onChange={event => setSuggestionDraft({ choices: { ...choices, [key]: event.target.checked } })} /> {alreadyStored ? 'Уже добавлено' : 'Добавить'}</label>;
+            })()}
+            {action.evidence && <details><summary>Почему Vemi предложила это</summary><p>{action.evidence}</p></details>}
+          </li>;
+        })}</ul>
+      </section>}
       <details><summary>Добавить задачу, событие или заметку</summary><label>Тип действия<select value={draft.actionKind} onChange={e => setDraft({ ...draft, actionKind: e.target.value as ActionInput['kind'] })}><option value="task">Задача</option><option value="event">Событие</option><option value="note">Заметка</option></select></label><label>Название действия (необязательно)<input maxLength={200} value={draft.actionTitle} onChange={e => setDraft({ ...draft, actionTitle: e.target.value })} /></label></details>
-      <button className="primary" disabled={!draft.title.trim()} onClick={() => void save(true)}>{m.confirmed ? 'Обновить память' : 'Подтвердить в памяти'}</button>
+      {actionLimitExceeded && <p role="alert">Выбор черновика превышает лимит 100 действий. Снимите часть выбранных предложений или уберите ручное действие перед подтверждением.</p>}
+      {actionLimitReached && !actionLimitExceeded && <p role="status">Достигнут лимит 100 действий. Новые действия недоступны, пока не освободится место.</p>}
+      <button className="primary" disabled={!draft.title.trim() || actionLimitExceeded} onClick={() => void save(true)}>{m.confirmed ? 'Обновить память' : 'Подтвердить в памяти'}</button>
     </fieldset>
     <h3>Предложения Vemi</h3>
-    {m.analysis.summary ? <><p>{m.analysis.summary}</p><p className="hint">Предложение не изменяет вашу подтверждённую память.</p></> : <p className="hint">AI пока не подключён. Организуйте материал вручную — он уже сохранён.</p>}
+    {m.analysis.summary ? <><p>{m.analysis.summary}</p><p className="hint">Предложение не изменяет вашу подтверждённую память.</p></> : <p className="hint">{/^(rules|local)/i.test(m.analysis.provider) ? 'Vemi анализирует материал локально. Вы сами решаете, что сохранить.' : 'AI пока не подключён. Организуйте материал вручную — он уже сохранён.'}</p>}
     <p className="hint">Черновик правок сохраняется на этом устройстве. Данные не отправляются в облако.</p>
     <details><summary>Другие действия</summary><button disabled={busy} onClick={() => setDiscarding(true)}>Загрузить сохранённую версию</button>
       {discarding && <div className="notice"><p>Заменить черновик последней сохранённой версией? Скопируйте нужные правки перед продолжением.</p><button onClick={() => void discard()}>Заменить черновик</button><button onClick={() => setDiscarding(false)}>Оставить черновик</button></div>}
