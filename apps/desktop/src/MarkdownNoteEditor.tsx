@@ -267,20 +267,24 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
   }, [scheduleDraftAndSave, showState]);
 
   const flushRecovery = useCallback(async () => {
-    if (!dirty.current) return !draftError;
-    const text = bufferRef.current;
-    const editSequence = sequence.current;
-    if (draftTimer.current) clearTimeout(draftTimer.current);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    let result: EditorRecoveryDraftDto | null = null;
-    let saved = true;
-    await enqueue(async () => {
-      if (!dirty.current) return;
-      result = await persistRecovery(editSequence, text);
-      saved = result !== null;
-    });
-    return saved;
-  }, [draftError, enqueue, persistRecovery]);
+    while (dirty.current) {
+      const text = bufferRef.current;
+      const editSequence = sequence.current;
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      let result: EditorRecoveryDraftDto | null = null;
+      await enqueue(async () => {
+        if (!dirty.current || editSequence !== sequence.current || text !== bufferRef.current) return;
+        result = await persistRecovery(editSequence, text);
+      });
+      if (!dirty.current) return true;
+      if (editSequence === sequence.current && text === bufferRef.current) return result !== null;
+    }
+    // A clean buffer means canonical save or an explicit user choice already
+    // made the visible text safe. Failure to delete an obsolete recovery file
+    // must not prevent closing a clean editor.
+    return true;
+  }, [enqueue, persistRecovery]);
 
   useEffect(() => {
     registerFlush?.(flushRecovery);

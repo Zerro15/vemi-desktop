@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { EditorRecoveryDraftDto, MaterialDto } from '../../../../bindings/types';
@@ -141,5 +141,46 @@ describe('Markdown note editor autosave and recovery', () => {
     await screen.findByText('Сохранено');
     expect(material.body).toBe('recoverable body');
     expect(drafts.size).toBe(0);
+  });
+
+  it('flushes the newest edit generation if text changes during recovery persistence', async () => {
+    const { api } = setup({ body: '' });
+    const pending: Array<{ body: string; resolve: () => void }> = [];
+    api.saveEditorRecoveryDraft = vi.fn((request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => new Promise(resolve => {
+      pending.push({ body: request.body, resolve: () => resolve({ materialId: request.id, body: request.body, baseRevision: request.baseRevision, baseSourceToken: request.baseSourceToken, editSequence: request.editSequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${request.editSequence}`.padStart(64, '0') }) });
+    })) as never;
+    let flush: (() => Promise<boolean>) | undefined;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} registerFlush={callback => { flush = callback; }} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('first generation');
+    await waitFor(() => expect(flush).toBeDefined());
+
+    let flushing!: Promise<boolean>;
+    act(() => { flushing = flush!(); });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await user.paste(' + newer generation');
+    pending[0].resolve();
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[1].body).toBe('first generation + newer generation');
+    pending[1].resolve();
+
+    await expect(flushing).resolves.toBe(true);
+  });
+
+  it('allows closing a clean canonical save when obsolete recovery cleanup fails', async () => {
+    const { api } = setup({ body: '' });
+    api.deleteEditorRecoveryDraft = vi.fn().mockRejectedValue(new Error('temporary cleanup error')) as never;
+    let flush: (() => Promise<boolean>) | undefined;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} registerFlush={callback => { flush = callback; }} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('canonically saved');
+    await screen.findByText('Сохранено');
+    await waitFor(() => expect(api.deleteEditorRecoveryDraft).toHaveBeenCalled());
+    expect(await flush?.()).toBe(true);
+    expect(api.saveEditorDocument).toHaveBeenCalledOnce();
   });
 });
