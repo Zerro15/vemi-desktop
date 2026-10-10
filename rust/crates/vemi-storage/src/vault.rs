@@ -1060,7 +1060,109 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_editor_body_saves_allow_only_one_revision_winner() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = std::sync::Arc::new(Vault::open(d.path()).unwrap());
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "concurrent editor fixture".into(),
+                    ..Default::default()
+                },
+                "starting body".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for body in ["first concurrent body", "second concurrent body"] {
+            let vault = vault.clone();
+            let barrier = barrier.clone();
+            let token = opened.source_token.clone();
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                vault.edit_body(material.id, opened.material.revision, &token, body.into())
+            }));
+        }
+        barrier.wait();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(DomainError::Conflict)))
+                .count(),
+            1
+        );
+        let current = vault.editor_document(material.id).unwrap();
+        assert!(matches!(
+            current.material.body.as_str(),
+            "first concurrent body" | "second concurrent body"
+        ));
+        assert_eq!(current.material.revision, material.revision + 1);
+    }
+
+    #[test]
+    fn editor_body_save_can_be_retried_after_recovery_required() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "editor retry fixture".into(),
+                    ..Default::default()
+                },
+                "before retry".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        FAILURE.with(|failure| *failure.borrow_mut() = Some("index_commit".into()));
+        let interrupted = vault.edit_body(
+            material.id,
+            opened.material.revision,
+            &opened.source_token,
+            "committed source before recovery".into(),
+        );
+        FAILURE.with(|failure| *failure.borrow_mut() = None);
+        assert!(matches!(interrupted, Err(DomainError::RecoveryRequired)));
+
+        // A retry with the lost acknowledgement must conflict; rereading obtains the
+        // recovered revision/token required for the next explicit save.
+        assert!(matches!(
+            vault.edit_body(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                "stale retry must not win".into()
+            ),
+            Err(DomainError::Conflict)
+        ));
+        let recovered = vault.editor_document(material.id).unwrap();
+        assert_eq!(recovered.material.body, "committed source before recovery");
+        let retried = vault
+            .edit_body(
+                material.id,
+                recovered.material.revision,
+                &recovered.source_token,
+                "saved after recovery".into(),
+            )
+            .unwrap();
+        assert_eq!(retried.material.body, "saved after recovery");
+        assert_eq!(
+            vault.search("saved after recovery", 10).unwrap()[0].id,
+            material.id
+        );
+        drop(vault);
+        let reopened = Vault::open(d.path()).unwrap();
+        assert_eq!(reopened.get(material.id).unwrap(), retried.material);
+    }
+
+    #[test]
     fn editor_body_save_reports_and_repairs_file_first_failures() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for (point, committed) in [
             ("edit_body_before_source", false),
             ("write_temp", false),
@@ -1185,6 +1287,20 @@ mod tests {
         let vault = Vault::open(root).unwrap();
         FAILURE.with(|f| *f.borrow_mut() = Some(point));
         CRASH.with(|c| c.set(true));
+        if std::env::var("VEMI_CRASH_TEST_ACTION").as_deref() == Ok("edit_body") {
+            let id: Id = std::env::var("VEMI_CRASH_TEST_MATERIAL_ID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let opened = vault.editor_document(id).unwrap();
+            let _ = vault.edit_body(
+                id,
+                opened.material.revision,
+                &opened.source_token,
+                "body after interrupted editor save".into(),
+            );
+            panic!("injection point was not reached");
+        }
         let _ = vault.capture_text(
             Metadata {
                 title: "after crash".into(),
@@ -1224,6 +1340,77 @@ mod tests {
             if committed {
                 assert_eq!(items[0].body, "body survives interrupted create");
             }
+        }
+    }
+
+    #[test]
+    fn editor_body_save_recovers_after_process_termination_at_replace_boundaries() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for (point, committed) in [
+            ("edit_body_before_source", false),
+            ("write_temp", false),
+            ("write_rename", true),
+            ("edit_body_after_source", true),
+            ("index_commit", true),
+            ("after_commit", true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let vault = Vault::open(d.path()).unwrap();
+            let material = vault
+                .capture_text(
+                    Metadata {
+                        title: "editor process recovery fixture".into(),
+                        ..Default::default()
+                    },
+                    "body before interrupted save".into(),
+                )
+                .unwrap();
+            drop(vault);
+
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "vault::tests::storage_recovery_crash_subprocess_child",
+                ])
+                .env("VEMI_CRASH_TEST_VAULT", d.path())
+                .env("VEMI_CRASH_TEST_POINT", point)
+                .env("VEMI_CRASH_TEST_ACTION", "edit_body")
+                .env("VEMI_CRASH_TEST_MATERIAL_ID", material.id.to_string())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(91), "{point}");
+
+            let reopened = Vault::open(d.path()).unwrap();
+            let actual = reopened.get(material.id).unwrap();
+            assert_eq!(
+                actual.body,
+                if committed {
+                    "body after interrupted editor save"
+                } else {
+                    "body before interrupted save"
+                },
+                "{point}"
+            );
+            assert_eq!(
+                actual.revision,
+                material.revision + u32::from(committed),
+                "{point}"
+            );
+            assert_eq!(
+                reopened
+                    .search(
+                        if committed {
+                            "body after interrupted editor save"
+                        } else {
+                            "body before interrupted save"
+                        },
+                        10
+                    )
+                    .unwrap()[0]
+                    .id,
+                material.id,
+                "{point}"
+            );
         }
     }
     #[test]
@@ -1266,6 +1453,7 @@ mod tests {
     }
     #[test]
     fn storage_recovery_failed_scan_never_applies_partial_index() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for point in ["scan", "parse", "scan_apply", "scan_commit"] {
             let d = tempfile::tempdir().unwrap();
             let v = Vault::open(d.path()).unwrap();
