@@ -81,6 +81,15 @@ describe('Alpha local desktop UI', () => {
     expect(api.items[0].body).toBe('body saved before metadata');
     expect(api.items[0].revision).toBe(3);
     expect(screen.queryByRole('alert', { name: 'Конфликт версий' })).toBeNull();
+
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'Материал' }).getAttribute('data-revision')).toBe('3'));
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('edit after metadata rebase');
+    await waitFor(() => expect(saveBody).toHaveBeenCalledTimes(2), { timeout: 2500 });
+    await waitFor(() => expect(api.items[0].body).toBe('edit after metadata rebase'));
+    expect(api.items[0].revision).toBe(4);
+    expect(screen.queryByRole('alert', { name: 'Конфликт версий' })).toBeNull();
   });
 
   it('discards the CodeMirror buffer and cancels its pending autosave', async () => {

@@ -40,8 +40,10 @@ export function App({ api }: { api: VemiApi }) {
   const opening = useRef(0);
   const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
   const editorCanonicalFlush = useRef<(() => Promise<number | null>) | null>(null);
+  const editorRebase = useRef<((material: MaterialDto) => Promise<boolean>) | null>(null);
   const registerEditorFlush = useCallback((flush: () => Promise<boolean>) => { editorFlush.current = flush; }, []);
   const registerEditorCanonicalFlush = useCallback((flush: (() => Promise<number | null>) | null) => { editorCanonicalFlush.current = flush; }, []);
+  const registerEditorRebase = useCallback((rebase: ((material: MaterialDto) => Promise<boolean>) | null) => { editorRebase.current = rebase; }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
     void (async () => {
@@ -124,6 +126,9 @@ export function App({ api }: { api: VemiApi }) {
       }
       const current = ++opening.current;
       const material = await operation();
+      if (selected && material.id === selected.id && !material.deletedAt && editorRebase.current && !(await editorRebase.current(material))) {
+        setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
+      }
       if (current === opening.current) setSelected(material.deletedAt ? null : material);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
@@ -199,6 +204,7 @@ export function App({ api }: { api: VemiApi }) {
     {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected}
       registerEditorFlush={registerEditorFlush}
       registerEditorCanonicalFlush={registerEditorCanonicalFlush}
+      registerEditorRebase={registerEditorRebase}
       close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }

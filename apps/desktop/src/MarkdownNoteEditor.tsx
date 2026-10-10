@@ -15,11 +15,12 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerDiscard, onCanonicalSave, readOnly = false }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
   registerCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
+  registerRebase?: (rebase: ((material: EditorDocumentDto['material']) => Promise<boolean>) | null) => void;
   registerDiscard?: (discard: (() => Promise<boolean>) | null) => void;
   onCanonicalSave?: (previousRevision: number, revision: number) => void;
   readOnly?: boolean;
@@ -322,6 +323,30 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     return canonicalRef.current?.revision ?? null;
   }, [enqueue, persistAndSave]);
 
+  const rebaseCanonical = useCallback(async (expected: EditorDocumentDto['material']): Promise<boolean> => {
+    if (!mounted.current || dirty.current || conflictRef.current) return false;
+    try {
+      const fresh = canonical(await api.openEditorDocument(id));
+      if (!mounted.current || dirty.current || conflictRef.current || fresh.revision < expected.revision) return false;
+      const previous = canonicalRef.current;
+      applyCanonical(fresh);
+      draftBaseRef.current = fresh;
+      if (bufferRef.current !== fresh.body) {
+        bufferRef.current = fresh.body;
+        setBuffer(fresh.body);
+      }
+      if (previous && fresh.revision !== previous.revision) onCanonicalSaveRef.current?.(previous.revision, fresh.revision);
+      showState('saved');
+      return true;
+    } catch {
+      if (mounted.current) {
+        setLoadError(true);
+        showState('recovery-required');
+      }
+      return false;
+    }
+  }, [api, applyCanonical, id, showState]);
+
   useEffect(() => {
     registerFlush?.(flushRecovery);
     return () => registerFlush?.(async () => true);
@@ -331,6 +356,11 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     registerCanonicalFlush?.(flushCanonical);
     return () => registerCanonicalFlush?.(null);
   }, [flushCanonical, registerCanonicalFlush]);
+
+  useEffect(() => {
+    registerRebase?.(rebaseCanonical);
+    return () => registerRebase?.(null);
+  }, [rebaseCanonical, registerRebase]);
 
   const saveNow = useCallback(() => {
     if (!dirty.current || conflictRef.current) return;

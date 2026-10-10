@@ -77,12 +77,13 @@ function toActionInput(action: ActionWithDates): ActionInput {
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
-export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush }: {
+export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
   registerEditorFlush?: (flush: () => Promise<boolean>) => void;
   registerEditorCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
+  registerEditorRebase?: (rebase: ((material: MaterialDto) => Promise<boolean>) | null) => void;
 }) {
   const saved = () => ({ title: m.metadata.title, category: m.metadata.category, project: m.metadata.project,
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
@@ -140,7 +141,11 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     const result = await operate(() => confirm
       ? api.confirmMaterial({ ...mutation(), text: draft.memory, metadata, actions: selection.actions })
       : api.updateMaterial({ ...mutation(), metadata }));
-    if (result) setDraft({ ...draft, revision: result.revision, actionTitle: confirm ? '' : draft.actionTitle });
+    if (result) {
+      const nextDraft = { ...draftRef.current, revision: Math.max(draftRef.current.revision, result.revision), actionTitle: confirm ? '' : draftRef.current.actionTitle };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+    }
   }
   async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
   async function requestClose() {
@@ -174,7 +179,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
-    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>
