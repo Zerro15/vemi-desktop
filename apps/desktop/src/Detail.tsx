@@ -156,7 +156,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
-    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} onCanonicalSave={editorCanonicalSaved} />}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>

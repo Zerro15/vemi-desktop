@@ -129,7 +129,9 @@ export function App({ api }: { api: VemiApi }) {
     }
     const current = ++opening.current;
     setError(null);
+    setBusy(true);
     try { const m = await api.getMaterial(id); if (current === opening.current) setSelected(m); } catch (e) { if (current === opening.current) setError(localError(e)); }
+    finally { setBusy(false); }
   }
   async function storageAction(command: 'check' | 'backup') {
     setStorageBusy(true); setStorageError('');

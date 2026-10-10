@@ -15,11 +15,12 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
   onCanonicalSave?: (previousRevision: number, revision: number) => void;
+  readOnly?: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [buffer, setBuffer] = useState('');
@@ -73,6 +74,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
         bufferRef.current = current.body;
         setBuffer(current.body);
         if (savedDraft) {
+          bufferRef.current = savedDraft.body;
+          setBuffer(savedDraft.body);
           sequence.current = savedDraft.editSequence;
           recoveryRef.current = savedDraft;
           setRecovery(savedDraft);
@@ -305,6 +308,11 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
   const clearDraftChoice = useCallback(async (saved: EditorRecoveryDraftDto | null) => {
     await removeDraft(saved);
     if (recoveryRef.current) return false;
+    const current = canonicalRef.current;
+    if (current) {
+      bufferRef.current = current.body;
+      setBuffer(current.body);
+    }
     setConflict(null);
     conflictRef.current = null;
     setRecoveryPrompt(false);
@@ -360,15 +368,16 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     conflictRef.current = null;
     setConflict(null);
     const nextSequence = Math.max(sequence.current, activeConflict.editSequence) + 1;
+    const localBody = bufferRef.current;
     sequence.current = nextSequence;
-    bufferRef.current = activeConflict.localBody;
-    setBuffer(activeConflict.localBody);
+    bufferRef.current = localBody;
+    setBuffer(localBody);
     dirty.current = true;
     setRecoveryPrompt(false);
     showState('dirty');
     if (draftTimer.current) clearTimeout(draftTimer.current);
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    void enqueue(() => persistAndSave(nextSequence, activeConflict.localBody));
+    void enqueue(() => persistAndSave(nextSequence, localBody));
   }, [applyCanonical, enqueue, persistAndSave, showState]);
 
   const stateLabel = {
@@ -387,7 +396,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
         <button type="button" aria-pressed={mobileMode === 'edit'} onClick={() => { setMode('edit'); setMobileMode('edit'); }}>Редактировать</button>
         <button type="button" aria-pressed={mobileMode === 'preview'} onClick={() => { setMode('preview'); setMobileMode('preview'); }}>Предпросмотр</button>
         {!smallScreen && <button type="button" aria-pressed={mode === 'split'} onClick={() => setMode('split')}>Разделить</button>}
-        <button type="button" onClick={saveNow} disabled={!loaded || !dirty.current || !!conflict}>Сохранить · Ctrl+S</button>
+        <button type="button" onClick={saveNow} disabled={!loaded || !dirty.current || !!conflict || readOnly}>Сохранить · Ctrl+S</button>
       </div>
     </div>
     {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; проверьте доступность хранилища и нажмите «Сохранить».</p>}
@@ -411,7 +420,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     </div>}
     <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
       <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
-        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || !!loadError} />
+        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || !!loadError || readOnly} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
         <SafeMarkdownPreview source={buffer} api={api} />

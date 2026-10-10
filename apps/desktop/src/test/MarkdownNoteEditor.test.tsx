@@ -97,7 +97,7 @@ describe('Markdown note editor autosave and recovery', () => {
     render(<MarkdownNoteEditor id={id} api={second.api} />);
     expect(await screen.findByRole('alert', { name: 'Конфликт версий' })).toBeTruthy();
     expect(screen.getAllByText('new canonical').length).toBeGreaterThan(0);
-    expect(screen.getByText('other unsaved note')).toBeTruthy();
+    expect(screen.getAllByText('other unsaved note').length).toBeGreaterThan(0);
     expect(second.api.saveEditorDocument).not.toHaveBeenCalled();
   });
 
@@ -182,5 +182,38 @@ describe('Markdown note editor autosave and recovery', () => {
     await waitFor(() => expect(api.deleteEditorRecoveryDraft).toHaveBeenCalled());
     expect(await flush?.()).toBe(true);
     expect(api.saveEditorDocument).toHaveBeenCalledOnce();
+  });
+
+  it('keeps edits made after a runtime conflict when choosing the local version', async () => {
+    const { api, material } = setup({ body: '' });
+    const successfulSave = vi.fn(async (request: { body: string; editSequence: number }) => {
+      material.body = request.body;
+      material.revision++;
+      return { id, revision: material.revision, sourceToken: `${material.revision}`.padStart(64, '0'), editSequence: request.editSequence, sourceDocumentFormat: 1 };
+    });
+    api.saveEditorDocument = vi.fn().mockRejectedValueOnce({ code: 'conflict', message: 'conflict' }).mockImplementation(successfulSave) as typeof api.saveEditorDocument;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('local version');
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    await user.paste(' with newer edits');
+    await user.click(screen.getByRole('button', { name: 'Подтвердить и использовать локальные изменения' }));
+
+    await waitFor(() => expect(successfulSave).toHaveBeenCalled());
+    expect(successfulSave).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'local version with newer edits' }));
+    expect(material.body).toBe('local version with newer edits');
+  });
+
+  it('does not overwrite a newer recovery generation while explicitly resolving a conflict', async () => {
+    const draft = recovery('stale recovery body', 0, '0'.repeat(64));
+    const { api } = setup({ body: 'new canonical body', draft });
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(screen.getByRole('button', { name: 'Подтвердить и использовать локальные изменения' }));
+    await waitFor(() => expect(api.saveEditorDocument).toHaveBeenCalled());
+    expect(api.saveEditorDocument).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'stale recovery body' }));
   });
 });

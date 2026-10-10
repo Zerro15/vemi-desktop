@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
@@ -85,6 +85,32 @@ describe('Alpha local desktop UI', () => {
     await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
     expect(await api.requestClose()).toBe(true);
     await waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('Приложение остаётся открытым.'))).toBe(true));
+  });
+  it('makes the old note read-only while a newly selected card is loading', async () => {
+    const { api, user } = await captured();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'second note');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await screen.findByRole('complementary', { name: 'Материал' });
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+
+    const cards = await screen.findAllByRole('button', { name: /Ждёт подтверждения/ });
+    const secondId = api.items[1].id;
+    const originalGet = api.getMaterial.bind(api);
+    let resolveSecond!: (material: MaterialDto) => void;
+    api.getMaterial = vi.fn((id: string) => id === secondId
+      ? new Promise<MaterialDto>(resolve => { resolveSecond = resolve; })
+      : originalGet(id));
+    await user.click(cards[0]);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(cards[1]);
+    await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('false'));
+    const preservedText = editor.textContent;
+    await user.paste('late change must not enter the old card');
+    expect(editor.textContent).toBe(preservedText);
+    await act(async () => { resolveSecond(api.items[1]); });
+    await screen.findByRole('heading', { level: 2, name: 'second note' });
   });
   it('shows a suggested task with localized due date and selects high confidence by default', async () => {
     await captured([action()]);
