@@ -35,6 +35,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   const [mode, setMode] = useState<'edit' | 'preview' | 'split'>('split');
   const [mobileMode, setMobileMode] = useState<'edit' | 'preview'>('edit');
   const [loadError, setLoadError] = useState(false);
+  const [resolutionInProgress, setResolutionInProgress] = useState(false);
 
   const mounted = useRef(false);
   const sequence = useRef(0);
@@ -43,6 +44,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   const bufferRef = useRef('');
   const recoveryRef = useRef<EditorRecoveryDraftDto | null>(null);
   const conflictRef = useRef<Conflict | null>(null);
+  const resolutionLock = useRef(false);
   const dirty = useRef(false);
   const drafts = useRef(new Map<number, EditorRecoveryDraftDto>());
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -197,7 +199,10 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
         if (retryTimer.current) clearTimeout(retryTimer.current);
         setDraftError(false);
         showState('saved');
-        await removeDraft(draft);
+        const obsoleteDraft = draft ?? recoveryRef.current;
+        if (obsoleteDraft && obsoleteDraft.editSequence <= editSequence) {
+          await removeDraft(obsoleteDraft);
+        }
       } else if (mounted.current) {
         showState('dirty');
       }
@@ -213,7 +218,10 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
               dirty.current = false;
               setDraftError(false);
               showState('saved');
-              await removeDraft(draft);
+              const obsoleteDraft = draft ?? recoveryRef.current;
+              if (obsoleteDraft && obsoleteDraft.editSequence <= editSequence) {
+                await removeDraft(obsoleteDraft);
+              }
             } else if (mounted.current) {
               showState('dirty');
             }
@@ -252,6 +260,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   }, [enqueue, persistAndSave, persistRecovery]);
 
   const changeBuffer = useCallback((value: string) => {
+    if (resolutionLock.current) return;
     bufferRef.current = value;
     setBuffer(value);
     dirty.current = true;
@@ -306,19 +315,27 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   }, [enqueue, persistAndSave]);
 
   const clearDraftChoice = useCallback(async (saved: EditorRecoveryDraftDto | null) => {
-    await removeDraft(saved);
-    if (recoveryRef.current) return false;
-    const current = canonicalRef.current;
-    if (current) {
-      bufferRef.current = current.body;
-      setBuffer(current.body);
+    if (resolutionLock.current) return false;
+    resolutionLock.current = true;
+    setResolutionInProgress(true);
+    try {
+      await removeDraft(saved);
+      if (recoveryRef.current) return false;
+      const current = canonicalRef.current;
+      if (current) {
+        bufferRef.current = current.body;
+        setBuffer(current.body);
+      }
+      setConflict(null);
+      conflictRef.current = null;
+      setRecoveryPrompt(false);
+      dirty.current = false;
+      showState('saved');
+      return true;
+    } finally {
+      resolutionLock.current = false;
+      setResolutionInProgress(false);
     }
-    setConflict(null);
-    conflictRef.current = null;
-    setRecoveryPrompt(false);
-    dirty.current = false;
-    showState('saved');
-    return true;
   }, [removeDraft, showState]);
 
   const restoreDraft = useCallback((saved: EditorRecoveryDraftDto | null) => {
@@ -405,8 +422,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
     {saveState === 'recovery-required' && <p className="error" role="alert">Состояние сохранения не удалось проверить. Локальный черновик сохранён; не повторяйте запись до перечитывания материала.</p>}
     {recoveryPrompt && recovered && !conflict && <div className="notice" role="alert">
       <p>Найден локальный черновик от {new Date(recovered.modifiedAt).toLocaleString()}. Он ещё не применён к заметке.</p>
-      <button type="button" onClick={() => restoreDraft(recovered)}>Восстановить черновик</button>
-      <button type="button" onClick={() => void clearDraftChoice(recovered)}>Оставить сохранённую версию</button>
+      <button type="button" disabled={resolutionInProgress} onClick={() => restoreDraft(recovered)}>Восстановить черновик</button>
+      <button type="button" disabled={resolutionInProgress} onClick={() => void clearDraftChoice(recovered)}>Оставить сохранённую версию</button>
     </div>}
     {conflict && <div className="editor-conflict" role="alert" aria-label="Конфликт версий">
       <h4>Сохранённая заметка изменилась</h4>
@@ -415,12 +432,12 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
         <div><strong>Сейчас сохранено</strong><pre>{conflict.current.body}</pre></div>
         <div><strong>Ваш черновик</strong><pre>{conflict.localBody}</pre></div>
       </div>
-      <button type="button" onClick={() => void chooseCurrentVersion()}>Оставить текущую версию</button>
-      <button type="button" className="primary" onClick={useLocalVersion}>Подтвердить и использовать локальные изменения</button>
+      <button type="button" disabled={resolutionInProgress} onClick={() => void chooseCurrentVersion()}>Оставить текущую версию</button>
+      <button type="button" className="primary" disabled={resolutionInProgress} onClick={useLocalVersion}>Подтвердить и использовать локальные изменения</button>
     </div>}
     <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
       <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
-        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || !!loadError || readOnly} />
+        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || resolutionInProgress || !!loadError || readOnly} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
         <SafeMarkdownPreview source={buffer} api={api} />

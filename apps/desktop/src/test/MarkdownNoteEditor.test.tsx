@@ -206,6 +206,66 @@ describe('Markdown note editor autosave and recovery', () => {
     expect(material.body).toBe('local version with newer edits');
   });
 
+  it('locks the editor until a conflict draft is discarded', async () => {
+    const { api } = setup({ body: 'canonical body' });
+    api.saveEditorDocument = vi.fn().mockRejectedValue({ code: 'conflict', message: 'conflict' }) as never;
+    let finishDelete!: () => void;
+    api.deleteEditorRecoveryDraft = vi.fn(async () => {
+      await new Promise<void>(resolve => { finishDelete = resolve; });
+      return true;
+    }) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('local body');
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
+    await waitFor(() => expect(finishDelete).toBeDefined());
+
+    expect(editor.getAttribute('contenteditable')).toBe('false');
+    await user.type(editor, 'late edit');
+    expect(editor.textContent).not.toContain('late edit');
+    await act(async () => { finishDelete(); });
+    await screen.findByText('Сохранено');
+    expect(editor.textContent).toContain('canonical body');
+  });
+
+  it('removes the last known older recovery draft after a newer canonical save', async () => {
+    const { api, material, drafts } = setup({ body: '' });
+    const originalSaveRecovery = api.saveEditorRecoveryDraft as unknown as (request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => Promise<EditorRecoveryDraftDto>;
+    api.saveEditorRecoveryDraft = vi.fn(async (request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => {
+      if (request.editSequence > 1) throw new Error('temporary recovery write failure');
+      return originalSaveRecovery(request);
+    }) as never;
+    let finishFirstSave!: (result: { id: string; revision: number; sourceToken: string; editSequence: number; sourceDocumentFormat: number }) => void;
+    api.saveEditorDocument = vi.fn((request: { body: string; editSequence: number }) => {
+      if (request.editSequence === 1) {
+        return new Promise(resolve => { finishFirstSave = resolve; });
+      }
+      material.body = request.body;
+      material.revision++;
+      return Promise.resolve({ id, revision: material.revision, sourceToken: `${material.revision}`.padStart(64, '0'), editSequence: request.editSequence, sourceDocumentFormat: 1 });
+    }) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('older generation');
+    await waitFor(() => expect(api.saveEditorRecoveryDraft).toHaveBeenCalledTimes(1), { timeout: 2500 });
+    await waitFor(() => expect(finishFirstSave).toBeDefined(), { timeout: 2500 });
+    await user.paste(' + newest generation');
+    await act(async () => {
+      finishFirstSave({ id, revision: 2, sourceToken: '2'.padStart(64, '0'), editSequence: 1, sourceDocumentFormat: 1 });
+    });
+
+    await waitFor(() => expect(api.saveEditorDocument).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await screen.findByText('Сохранено');
+    expect(api.saveEditorDocument).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'older generation + newest generation' }));
+    expect(api.deleteEditorRecoveryDraft).toHaveBeenCalledWith(id, 1, '1'.padStart(64, '0'));
+    expect(drafts.size).toBe(0);
+  });
+
   it('does not overwrite a newer recovery generation while explicitly resolving a conflict', async () => {
     const draft = recovery('stale recovery body', 0, '0'.repeat(64));
     const { api } = setup({ body: 'new canonical body', draft });
