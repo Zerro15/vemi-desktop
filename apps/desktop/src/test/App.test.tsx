@@ -385,6 +385,56 @@ describe('Alpha local desktop UI', () => {
     expect(screen.getByText(/Сканированные страницы без OCR не ищутся/)).toBeTruthy();
     expect((screen.getByLabelText('Текст', { exact: true }) as HTMLInputElement).value).toBe('separate thought');
   });
+  it('aborts a new capture if the open note cannot flush its recovery draft', async () => {
+    const { api, user } = await captured();
+    const captureText = vi.fn(api.captureText.bind(api));
+    api.captureText = captureText;
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'another material');
+    const editor = await screen.findByTestId('markdown-editor');
+    await user.click(editor);
+    await user.paste('unsaved note edit');
+    await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
+    api.saveEditorRecoveryDraft = async () => { throw { code: 'storage', message: 'disk unavailable' }; };
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('Операция отменена'))).toBe(true));
+    expect(captureText).not.toHaveBeenCalled();
+    expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
+    expect(api.items).toHaveLength(1);
+    expect(api.items[0].body).toBe('offline needle');
+  });
+  it('keeps an open note mounted when its latest recovery write is still in flight during capture', async () => {
+    const { api, user } = await captured();
+    const captureText = vi.fn(api.captureText.bind(api));
+    api.captureText = captureText;
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'another material');
+    const editor = await screen.findByTestId('markdown-editor');
+    await user.click(editor);
+    await user.paste('unsaved note edit');
+    await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
+    let finishRecovery!: () => void;
+    let heldFirstWrite = false;
+    api.saveEditorRecoveryDraft = request => {
+      const saved: EditorRecoveryDraftDto = { materialId: request.id, body: request.body, baseRevision: request.baseRevision, baseSourceToken: request.baseSourceToken, editSequence: request.editSequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${request.editSequence}`.padStart(64, '0') };
+      if (!heldFirstWrite) {
+        heldFirstWrite = true;
+        return new Promise(resolve => {
+          finishRecovery = () => { api.recovery.set(request.id, saved); resolve(saved); };
+        });
+      }
+      api.recovery.set(request.id, saved);
+      return Promise.resolve(saved);
+    };
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await waitFor(() => expect(finishRecovery).toBeDefined());
+    expect(editor.getAttribute('contenteditable')).toBe('false');
+    await act(async () => { finishRecovery(); });
+    await waitFor(() => expect(captureText).toHaveBeenCalledOnce());
+    expect(api.recovery.get(materialId)?.body).toContain('unsaved note edit');
+    expect(api.items).toHaveLength(2);
+    expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
+  });
   it('does not expose internal analysis details or future cloud controls', async () => {
     const { api } = await captured();
     expect(screen.queryByText(/rules: local|revision|UUID|90%/i)).toBeNull();

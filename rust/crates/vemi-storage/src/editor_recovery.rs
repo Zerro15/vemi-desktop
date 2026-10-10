@@ -2,7 +2,10 @@
 use crate::vault::{atomic_write, directory, managed, reject_link, source_token};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
@@ -11,6 +14,16 @@ use vemi_core::{
 
 const DRAFT_LIMIT: u64 = 4 * 1024 * 1024;
 const SIDECAR_LIMIT: u64 = 16 * 1024;
+
+fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| DomainError::Storage)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -221,5 +234,6 @@ pub(crate) fn delete(
     }
     fs::remove_file(&current.body_path).map_err(|_| DomainError::Storage)?;
     fs::remove_file(&current.sidecar_path).map_err(|_| DomainError::Storage)?;
+    sync_directory(current.sidecar_path.parent().ok_or(DomainError::Storage)?)?;
     Ok(true)
 }

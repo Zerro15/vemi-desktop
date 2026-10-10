@@ -1441,7 +1441,14 @@ mod tests {
                 .unwrap()
         );
         assert!(vault.editor_recovery_draft(material.id).unwrap().is_none());
-        assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+        let leftovers = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            leftovers.is_empty(),
+            "unexpected recovery files: {leftovers:?}"
+        );
         assert_eq!(
             vault.get(material.id).unwrap().body,
             "canonical body remains authoritative"

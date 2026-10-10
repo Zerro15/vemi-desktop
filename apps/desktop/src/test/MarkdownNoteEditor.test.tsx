@@ -231,6 +231,76 @@ describe('Markdown note editor autosave and recovery', () => {
     expect(editor.textContent).toContain('canonical body');
   });
 
+  it('serializes conflict discard behind an in-flight recovery write', async () => {
+    const { api, drafts } = setup({ body: 'canonical body' });
+    api.saveEditorDocument = vi.fn().mockRejectedValueOnce({ code: 'conflict', message: 'conflict' }) as never;
+    const originalSaveRecovery = api.saveEditorRecoveryDraft as unknown as (request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => Promise<EditorRecoveryDraftDto>;
+    let finishSecondWrite!: () => void;
+    api.saveEditorRecoveryDraft = vi.fn((request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => {
+      if (request.editSequence === 2) {
+        return new Promise<EditorRecoveryDraftDto>(resolve => {
+          finishSecondWrite = () => {
+            const saved = recovery(request.body, request.baseRevision, request.baseSourceToken, request.editSequence);
+            drafts.set(id, saved);
+            resolve(saved);
+          };
+        });
+      }
+      return originalSaveRecovery(request);
+    }) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('local body');
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    await user.paste(' newer local text');
+    await waitFor(() => expect(finishSecondWrite).toBeDefined(), { timeout: 2500 });
+    await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
+    expect(editor.getAttribute('contenteditable')).toBe('false');
+    await act(async () => { finishSecondWrite(); });
+
+    await screen.findByText('Сохранено');
+    expect(drafts.size).toBe(0);
+    expect(editor.textContent).toContain('canonical body');
+  });
+
+  it('re-reads canonical Markdown before discarding a conflict draft', async () => {
+    const { api, material } = setup({ body: 'first external version' });
+    api.saveEditorDocument = vi.fn().mockRejectedValueOnce({ code: 'conflict', message: 'conflict' }) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('local body');
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    material.body = 'newer external version';
+    material.revision++;
+    await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
+
+    await screen.findByText('Сохранено');
+    expect(editor.textContent).toContain('newer external version');
+    expect(editor.textContent).not.toContain('first external version');
+  });
+
+  it('retains the recovery draft if canonical re-read fails during conflict discard', async () => {
+    const { api, drafts } = setup({ body: 'canonical body' });
+    api.saveEditorDocument = vi.fn().mockRejectedValueOnce({ code: 'conflict', message: 'conflict' }) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('local recovery body');
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    api.openEditorDocument = vi.fn().mockRejectedValueOnce({ code: 'storage', message: 'unavailable' }) as never;
+
+    await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
+    await screen.findByText(/Не удалось перечитать сохранённую заметку/);
+    expect(screen.getByRole('alert', { name: 'Конфликт версий' })).toBeTruthy();
+    expect(drafts.size).toBe(1);
+    expect(api.deleteEditorRecoveryDraft).not.toHaveBeenCalled();
+  });
+
   it('removes the last known older recovery draft after a newer canonical save', async () => {
     const { api, material, drafts } = setup({ body: '' });
     const originalSaveRecovery = api.saveEditorRecoveryDraft as unknown as (request: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => Promise<EditorRecoveryDraftDto>;

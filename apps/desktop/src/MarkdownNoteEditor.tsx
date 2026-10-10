@@ -36,6 +36,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   const [mobileMode, setMobileMode] = useState<'edit' | 'preview'>('edit');
   const [loadError, setLoadError] = useState(false);
   const [resolutionInProgress, setResolutionInProgress] = useState(false);
+  const [resolutionError, setResolutionError] = useState(false);
 
   const mounted = useRef(false);
   const sequence = useRef(0);
@@ -141,6 +142,10 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
       const saved = await api.saveEditorRecoveryDraft({
         id, body, baseRevision: base.revision, baseSourceToken: base.sourceToken, editSequence,
       });
+      if (editSequence !== sequence.current || resolutionLock.current) {
+        await api.deleteEditorRecoveryDraft(id, saved.editSequence, saved.draftToken).catch(() => false);
+        return null;
+      }
       drafts.current.set(editSequence, saved);
       recoveryRef.current = saved;
       if (mounted.current && editSequence === sequence.current) {
@@ -156,9 +161,9 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
     }
   }, [api, id]);
 
-  const enqueue = useCallback((operation: () => Promise<void>) => {
+  const enqueue = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
     const next = queue.current.then(operation, operation);
-    queue.current = next.catch(() => {});
+    queue.current = next.then(() => {}, () => {});
     return next;
   }, []);
 
@@ -314,29 +319,51 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
     void enqueue(() => persistAndSave(editSequence, text));
   }, [enqueue, persistAndSave]);
 
-  const clearDraftChoice = useCallback(async (saved: EditorRecoveryDraftDto | null) => {
+  const clearDraftChoice = useCallback(async () => {
     if (resolutionLock.current) return false;
+    const activeConflict = conflictRef.current;
+    if (activeConflict) {
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      const nextSequence = Math.max(sequence.current, activeConflict.editSequence) + 1;
+      if (nextSequence > 0xffff_ffff) { setResolutionError(true); return false; }
+      sequence.current = nextSequence;
+    }
     resolutionLock.current = true;
     setResolutionInProgress(true);
+    setResolutionError(false);
     try {
-      await removeDraft(saved);
-      if (recoveryRef.current) return false;
-      const current = canonicalRef.current;
-      if (current) {
+      const cleared = await enqueue(async () => {
+        const current = canonical(await api.openEditorDocument(id));
+        const latestDraft = await api.getEditorRecoveryDraft(id);
+        if (latestDraft) {
+          const deleted = await api.deleteEditorRecoveryDraft(id, latestDraft.editSequence, latestDraft.draftToken);
+          if (!deleted) return false;
+        }
+        applyCanonical(current);
+        draftBaseRef.current = current;
         bufferRef.current = current.body;
         setBuffer(current.body);
-      }
-      setConflict(null);
-      conflictRef.current = null;
-      setRecoveryPrompt(false);
-      dirty.current = false;
-      showState('saved');
-      return true;
+        recoveryRef.current = null;
+        drafts.current.clear();
+        setRecovery(null);
+        setConflict(null);
+        conflictRef.current = null;
+        setRecoveryPrompt(false);
+        dirty.current = false;
+        showState('saved');
+        return true;
+      });
+      if (!cleared) setResolutionError(true);
+      return cleared;
+    } catch {
+      setResolutionError(true);
+      return false;
     } finally {
       resolutionLock.current = false;
       setResolutionInProgress(false);
     }
-  }, [removeDraft, showState]);
+  }, [api, applyCanonical, enqueue, id, showState]);
 
   const restoreDraft = useCallback((saved: EditorRecoveryDraftDto | null) => {
     if (!saved) return;
@@ -361,21 +388,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
     scheduleDraftAndSave(nextSequence, saved.body);
   }, [scheduleDraftAndSave, showState]);
 
-  const chooseCurrentVersion = useCallback(async () => {
-    const activeConflict = conflictRef.current;
-    if (!activeConflict) return;
-    if (draftTimer.current) clearTimeout(draftTimer.current);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    sequence.current = Math.max(sequence.current, activeConflict.editSequence) + 1;
-    bufferRef.current = activeConflict.current.body;
-    setBuffer(activeConflict.current.body);
-    applyCanonical(activeConflict.current);
-    draftBaseRef.current = activeConflict.current;
-    dirty.current = false;
-    conflictRef.current = null;
-    setConflict(null);
-    await clearDraftChoice(recoveryRef.current);
-  }, [applyCanonical, clearDraftChoice]);
+  const chooseCurrentVersion = useCallback(() => { void clearDraftChoice(); }, [clearDraftChoice]);
 
   const useLocalVersion = useCallback(() => {
     const activeConflict = conflictRef.current;
@@ -417,13 +430,14 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
       </div>
     </div>
     {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; проверьте доступность хранилища и нажмите «Сохранить».</p>}
+    {resolutionError && <p className="error" role="alert">Не удалось перечитать сохранённую заметку или удалить локальный черновик. Ничего не отброшено; повторите выбор.</p>}
     {bodyTooLarge && <p className="error" role="alert">Текст не добавлен: размер заметки не может превышать 1 МиБ в UTF-8.</p>}
     {nulRejected && <p className="error" role="alert">Текст не добавлен: заметка не может содержать нулевой символ.</p>}
     {saveState === 'recovery-required' && <p className="error" role="alert">Состояние сохранения не удалось проверить. Локальный черновик сохранён; не повторяйте запись до перечитывания материала.</p>}
     {recoveryPrompt && recovered && !conflict && <div className="notice" role="alert">
       <p>Найден локальный черновик от {new Date(recovered.modifiedAt).toLocaleString()}. Он ещё не применён к заметке.</p>
       <button type="button" disabled={resolutionInProgress} onClick={() => restoreDraft(recovered)}>Восстановить черновик</button>
-      <button type="button" disabled={resolutionInProgress} onClick={() => void clearDraftChoice(recovered)}>Оставить сохранённую версию</button>
+      <button type="button" disabled={resolutionInProgress} onClick={() => void clearDraftChoice()}>Оставить сохранённую версию</button>
     </div>}
     {conflict && <div className="editor-conflict" role="alert" aria-label="Конфликт версий">
       <h4>Сохранённая заметка изменилась</h4>

@@ -111,8 +111,12 @@ export function App({ api }: { api: VemiApi }) {
   }, [api, refresh, selected?.id]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
     setBusy(true); setError(null); setNotice('');
-    const current = ++opening.current;
     try {
+      if (selected && editorFlush.current && !(await editorFlush.current())) {
+        setError({ code: 'storage', message: 'Черновик заметки не сохранён. Операция отменена, текущая карточка остаётся открытой.' });
+        return;
+      }
+      const current = ++opening.current;
       const material = await operation();
       if (current === opening.current) setSelected(material.deletedAt ? null : material);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
