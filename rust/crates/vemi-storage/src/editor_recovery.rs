@@ -203,7 +203,8 @@ pub(crate) fn delete(
     if !valid_token(expected_draft_token) {
         return Err(DomainError::Invalid("Неверный recovery token".into()));
     }
-    let Some(current) = read_all(root, id)?.pop() else {
+    let mut generations = read_all(root, id)?;
+    let Some(current) = generations.pop() else {
         return Ok(false);
     };
     if current.draft.edit_sequence != expected_edit_sequence
@@ -211,7 +212,14 @@ pub(crate) fn delete(
     {
         return Ok(false);
     }
-    fs::remove_file(&current.sidecar_path).map_err(|_| DomainError::Storage)?;
+    // A successful save can leave older complete pairs if best-effort pruning
+    // was interrupted. Remove every superseded pair before the token-matched
+    // latest pair; until the latest body is removed, readers still select it.
+    for obsolete in generations {
+        fs::remove_file(&obsolete.body_path).map_err(|_| DomainError::Storage)?;
+        fs::remove_file(&obsolete.sidecar_path).map_err(|_| DomainError::Storage)?;
+    }
     fs::remove_file(&current.body_path).map_err(|_| DomainError::Storage)?;
+    fs::remove_file(&current.sidecar_path).map_err(|_| DomainError::Storage)?;
     Ok(true)
 }

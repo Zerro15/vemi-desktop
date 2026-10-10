@@ -1359,6 +1359,109 @@ mod tests {
     }
 
     #[test]
+    fn deleting_latest_editor_recovery_removes_all_superseded_pairs() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "recovery cleanup fixture".into(),
+                    ..Default::default()
+                },
+                "canonical body remains authoritative".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        vault
+            .save_editor_recovery_draft(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                1,
+                "first draft".into(),
+            )
+            .unwrap();
+        let latest = vault
+            .save_editor_recovery_draft(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                2,
+                "latest draft".into(),
+            )
+            .unwrap();
+
+        // Recreate an older complete pair to model a process stopping before the
+        // best-effort pruning after generation 2 had become durable.
+        let directory = d
+            .path()
+            .join(".vemi")
+            .join("recovery")
+            .join(material.id.to_string());
+        let latest_sidecar = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .unwrap();
+        let latest_body = latest_sidecar.with_extension("md");
+        let mut old_sidecar: serde_json::Value =
+            serde_json::from_slice(&fs::read(&latest_sidecar).unwrap()).unwrap();
+        old_sidecar["editSequence"] = serde_json::Value::from(1);
+        fs::write(
+            directory.join("1-interrupted-prune.json"),
+            serde_json::to_vec(&old_sidecar).unwrap(),
+        )
+        .unwrap();
+        fs::copy(latest_body, directory.join("1-interrupted-prune.md")).unwrap();
+
+        let visible = vault.editor_recovery_draft(material.id).unwrap().unwrap();
+        assert_eq!(visible.edit_sequence, 2);
+        assert!(
+            !vault
+                .delete_editor_recovery_draft(material.id, 2, &"0".repeat(64))
+                .unwrap()
+        );
+        assert_eq!(
+            vault
+                .editor_recovery_draft(material.id)
+                .unwrap()
+                .unwrap()
+                .draft_token,
+            latest.draft_token
+        );
+
+        assert!(
+            vault
+                .delete_editor_recovery_draft(
+                    material.id,
+                    latest.edit_sequence,
+                    &latest.draft_token
+                )
+                .unwrap()
+        );
+        assert!(vault.editor_recovery_draft(material.id).unwrap().is_none());
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+        assert_eq!(
+            vault.get(material.id).unwrap().body,
+            "canonical body remains authoritative"
+        );
+        drop(vault);
+
+        let reopened = Vault::open(d.path()).unwrap();
+        assert!(
+            reopened
+                .editor_recovery_draft(material.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            reopened.get(material.id).unwrap().body,
+            "canonical body remains authoritative"
+        );
+    }
+
+    #[test]
     fn storage_recovery_fault_boundaries_restart_without_silent_loss() {
         let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for action in ["capture_text", "update_metadata", "confirm", "soft_delete"] {
