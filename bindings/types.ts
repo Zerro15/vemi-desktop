@@ -60,9 +60,9 @@ export type CommandError = {
 	message: string,
 };
 
-export type CommandRequest = { command: "capture_text"; payload: CaptureTextRequest } | { command: "capture_url"; payload: CaptureUrlRequest } | { command: "capture_file"; payload: CaptureFileRequest } | { command: "get_material"; payload: IdRequest } | { command: "open_editor_document"; payload: IdRequest } | { command: "save_editor_document"; payload: SaveEditorDocumentRequest } | { command: "list_materials"; payload: ListRequest } | { command: "update_material"; payload: UpdateRequest } | { command: "delete_material"; payload: MutationRequest } | { command: "confirm_material"; payload: ConfirmRequest } | { command: "reanalyze_material"; payload: MutationRequest } | { command: "search_materials"; payload: SearchRequest } | { command: "get_storage_policy"; payload: IdRequest } | { command: "set_storage_policy"; payload: PolicyRequest } | { command: "request_ai_processing"; payload: AiRequest } | { command: "inspect_original"; payload: IdRequest } | { command: "status" };
+export type CommandRequest = { command: "capture_text"; payload: CaptureTextRequest } | { command: "capture_url"; payload: CaptureUrlRequest } | { command: "capture_file"; payload: CaptureFileRequest } | { command: "get_material"; payload: IdRequest } | { command: "open_editor_document"; payload: IdRequest } | { command: "save_editor_document"; payload: SaveEditorDocumentRequest } | { command: "get_editor_recovery_draft"; payload: IdRequest } | { command: "save_editor_recovery_draft"; payload: SaveEditorRecoveryDraftRequest } | { command: "delete_editor_recovery_draft"; payload: DeleteEditorRecoveryDraftRequest } | { command: "list_materials"; payload: ListRequest } | { command: "update_material"; payload: UpdateRequest } | { command: "delete_material"; payload: MutationRequest } | { command: "confirm_material"; payload: ConfirmRequest } | { command: "reanalyze_material"; payload: MutationRequest } | { command: "search_materials"; payload: SearchRequest } | { command: "get_storage_policy"; payload: IdRequest } | { command: "set_storage_policy"; payload: PolicyRequest } | { command: "request_ai_processing"; payload: AiRequest } | { command: "inspect_original"; payload: IdRequest } | { command: "status" };
 
-export type CommandResponse = { type: "material"; data: MaterialDto } | { type: "editor_document"; data: EditorDocumentDto } | { type: "editor_document_saved"; data: EditorDocumentSavedDto } | { type: "materials"; data: MaterialPage } | { type: "policy"; data: PolicySnapshot } | { type: "status"; data: StatusDto } | { type: "original"; data: OriginalInfo };
+export type CommandResponse = { type: "material"; data: MaterialDto } | { type: "editor_document"; data: EditorDocumentDto } | { type: "editor_document_saved"; data: EditorDocumentSavedDto } | { type: "editor_recovery_draft"; data: EditorRecoveryDraftDto | null } | { type: "editor_recovery_draft_saved"; data: EditorRecoveryDraftDto } | { type: "editor_recovery_draft_deleted"; data: EditorRecoveryDraftDeletedDto } | { type: "materials"; data: MaterialPage } | { type: "policy"; data: PolicySnapshot } | { type: "status"; data: StatusDto } | { type: "original"; data: OriginalInfo };
 
 export type ConfirmRequest = {
 	id: string,
@@ -70,6 +70,12 @@ export type ConfirmRequest = {
 	text: string,
 	metadata: MetadataDto,
 	actions: ActionInput[],
+};
+
+export type DeleteEditorRecoveryDraftRequest = {
+	id: string,
+	editSequence: number,
+	draftToken: string,
 };
 
 export type EditorDocumentDto = {
@@ -84,6 +90,20 @@ export type EditorDocumentSavedDto = {
 	sourceToken: string,
 	editSequence: number,
 	sourceDocumentFormat: number,
+};
+
+export type EditorRecoveryDraftDeletedDto = {
+	deleted: boolean,
+};
+
+export type EditorRecoveryDraftDto = {
+	materialId: string,
+	body: string,
+	baseRevision: number,
+	baseSourceToken: string,
+	editSequence: number,
+	modifiedAt: string,
+	draftToken: string,
 };
 
 export type ErrorCode = "not_found" | "invalid" | "conflict" | "storage" | "corrupt" | "recovery_required" | "missing_original" | "permission_denied" | "not_supported" | "cancelled";
@@ -181,6 +201,14 @@ export type SaveEditorDocumentRequest = {
 	expectedSourceToken: string,
 	body: string,
 	editSequence: number,
+};
+
+export type SaveEditorRecoveryDraftRequest = {
+	id: string,
+	baseRevision: number,
+	baseSourceToken: string,
+	editSequence: number,
+	body: string,
 };
 
 export type SearchRequest = {

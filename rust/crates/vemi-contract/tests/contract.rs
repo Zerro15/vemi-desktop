@@ -118,6 +118,109 @@ fn editor_document_contract_rejects_malformed_source_token() {
 }
 
 #[test]
+fn editor_recovery_draft_survives_restart_is_not_indexed_and_deletes_by_generation() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let created = capture(&app);
+    let opened = call(
+        &app,
+        json!({"command":"open_editor_document","payload":{"id":created.id}}),
+    );
+    let CommandResponse::EditorDocument(opened) = opened else {
+        panic!("expected editor document")
+    };
+    let saved_draft = call(
+        &app,
+        json!({"command":"save_editor_recovery_draft","payload":{
+            "id":created.id,
+            "baseRevision":opened.material.revision,
+            "baseSourceToken":opened.source_token,
+            "editSequence":4,
+            "body":"recover me\nemoji 📝"
+        }}),
+    );
+    let CommandResponse::EditorRecoveryDraftSaved(saved_draft) = saved_draft else {
+        panic!("expected recovery draft")
+    };
+    assert_eq!(saved_draft.body, "recover me\nemoji 📝");
+    assert_eq!(saved_draft.base_revision, 1);
+
+    let search = call(
+        &app,
+        json!({"command":"search_materials","payload":{"query":"recover me","limit":10}}),
+    );
+    let CommandResponse::Materials(search) = search else {
+        panic!("expected search page")
+    };
+    assert!(search.items.is_empty(), "recovery text must not enter FTS");
+
+    drop(app);
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let found = call(
+        &app,
+        json!({"command":"get_editor_recovery_draft","payload":{"id":created.id}}),
+    );
+    let CommandResponse::EditorRecoveryDraft(Some(found)) = found else {
+        panic!("expected recovered draft")
+    };
+    assert_eq!(found.draft_token, saved_draft.draft_token);
+
+    let newer = call(
+        &app,
+        json!({"command":"save_editor_recovery_draft","payload":{
+            "id":created.id,
+            "baseRevision":found.base_revision,
+            "baseSourceToken":found.base_source_token,
+            "editSequence":5,
+            "body":"newer recovery text"
+        }}),
+    );
+    let CommandResponse::EditorRecoveryDraftSaved(newer) = newer else {
+        panic!("expected newer recovery draft")
+    };
+    let stale_delete = call(
+        &app,
+        json!({"command":"delete_editor_recovery_draft","payload":{
+            "id":created.id,
+            "editSequence":found.edit_sequence,
+            "draftToken":found.draft_token
+        }}),
+    );
+    let CommandResponse::EditorRecoveryDraftDeleted(stale_delete) = stale_delete else {
+        panic!("expected delete response")
+    };
+    assert!(!stale_delete.deleted);
+    let current = call(
+        &app,
+        json!({"command":"get_editor_recovery_draft","payload":{"id":created.id}}),
+    );
+    let CommandResponse::EditorRecoveryDraft(Some(current)) = current else {
+        panic!("expected latest draft")
+    };
+    assert_eq!(current.draft_token, newer.draft_token);
+
+    let deleted = call(
+        &app,
+        json!({"command":"delete_editor_recovery_draft","payload":{
+            "id":created.id,
+            "editSequence":newer.edit_sequence,
+            "draftToken":newer.draft_token
+        }}),
+    );
+    let CommandResponse::EditorRecoveryDraftDeleted(deleted) = deleted else {
+        panic!("expected delete response")
+    };
+    assert!(deleted.deleted);
+    assert!(matches!(
+        call(
+            &app,
+            json!({"command":"get_editor_recovery_draft","payload":{"id":created.id}})
+        ),
+        CommandResponse::EditorRecoveryDraft(None)
+    ));
+}
+
+#[test]
 fn material_commands_wire_roundtrip_and_memory_preservation() {
     let d = tempfile::tempdir().unwrap();
     let app = vemi_runtime::open(d.path()).unwrap();

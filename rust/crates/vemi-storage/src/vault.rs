@@ -81,7 +81,7 @@ struct Inner {
 fn io_error(_: std::io::Error) -> DomainError {
     DomainError::Storage
 }
-fn source_token(bytes: &[u8]) -> String {
+pub(crate) fn source_token(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn sql_error(_: rusqlite::Error) -> DomainError {
@@ -125,7 +125,7 @@ pub(crate) fn managed(root: &Path, relative: &str) -> Result<PathBuf> {
     }
     Ok(result)
 }
-fn directory(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn directory(root: &Path, relative: &str) -> Result<PathBuf> {
     let path = managed(root, relative)?;
     fs::create_dir_all(&path).map_err(io_error)?;
     reject_link(&path)?;
@@ -740,6 +740,69 @@ impl Vault {
             source_token: new_token,
         })
     }
+    pub fn save_editor_recovery_draft(
+        &self,
+        id: Id,
+        base_revision: u32,
+        base_source_token: &str,
+        edit_sequence: u32,
+        body: String,
+    ) -> Result<vemi_core::ports::EditorRecoveryDraft> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let material = inner.read(id)?;
+        if material.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if !matches!(material.kind, MaterialKind::Text | MaterialKind::Url) {
+            return Err(DomainError::NotSupported);
+        }
+        crate::editor_recovery::save(
+            &inner.root,
+            id,
+            base_revision,
+            base_source_token,
+            edit_sequence,
+            &body,
+        )
+    }
+    pub fn editor_recovery_draft(
+        &self,
+        id: Id,
+    ) -> Result<Option<vemi_core::ports::EditorRecoveryDraft>> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let material = inner.read(id)?;
+        if material.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if !matches!(material.kind, MaterialKind::Text | MaterialKind::Url) {
+            return Err(DomainError::NotSupported);
+        }
+        crate::editor_recovery::get(&inner.root, id)
+    }
+    pub fn delete_editor_recovery_draft(
+        &self,
+        id: Id,
+        expected_edit_sequence: u32,
+        expected_draft_token: &str,
+    ) -> Result<bool> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let material = inner.read(id)?;
+        if material.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if !matches!(material.kind, MaterialKind::Text | MaterialKind::Url) {
+            return Err(DomainError::NotSupported);
+        }
+        crate::editor_recovery::delete(
+            &inner.root,
+            id,
+            expected_edit_sequence,
+            expected_draft_token,
+        )
+    }
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, memory_only, false)
     }
@@ -1233,6 +1296,66 @@ mod tests {
                 "{point}"
             );
         }
+    }
+
+    #[test]
+    fn editor_recovery_keeps_previous_generation_when_new_pair_is_interrupted() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "recovery generation fixture".into(),
+                    ..Default::default()
+                },
+                "canonical body stays separate".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        let first = vault
+            .save_editor_recovery_draft(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                1,
+                "first complete draft".into(),
+            )
+            .unwrap();
+
+        // atomic_write reports the injected failure after the sidecar rename. The
+        // new body is not published, so readers must continue to expose generation 1.
+        FAILURE.with(|failure| *failure.borrow_mut() = Some("write_rename".into()));
+        let interrupted = vault.save_editor_recovery_draft(
+            material.id,
+            opened.material.revision,
+            &opened.source_token,
+            2,
+            "second incomplete draft".into(),
+        );
+        FAILURE.with(|failure| *failure.borrow_mut() = None);
+        assert!(matches!(interrupted, Err(DomainError::Storage)));
+        let retained = vault.editor_recovery_draft(material.id).unwrap().unwrap();
+        assert_eq!(retained.body, first.body);
+        assert_eq!(retained.draft_token, first.draft_token);
+        assert_eq!(
+            vault.get(material.id).unwrap().body,
+            "canonical body stays separate"
+        );
+        assert!(vault.search("first complete draft", 10).unwrap().is_empty());
+
+        drop(vault);
+        let reopened = Vault::open(d.path()).unwrap();
+        let retained = reopened
+            .editor_recovery_draft(material.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.body, first.body);
+        assert_eq!(retained.draft_token, first.draft_token);
+        assert_eq!(
+            reopened.get(material.id).unwrap().body,
+            "canonical body stays separate"
+        );
     }
 
     #[test]
