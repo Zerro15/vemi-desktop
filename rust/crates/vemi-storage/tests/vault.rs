@@ -597,6 +597,73 @@ fn malformed_document_never_silently_overwritten() {
     assert_eq!(fs::read_to_string(p).unwrap(), "broken");
 }
 #[test]
+fn duplicate_action_ids_are_rejected_without_rewriting_markdown() {
+    let (d, v) = vault();
+    let material = v
+        .capture_text(meta("Duplicate actions"), "keep source".into())
+        .unwrap();
+    let task_id = vemi_core::id::Id::new();
+    let event_id = vemi_core::id::Id::new();
+    v.mutate(material.id, material.revision, "confirm", |material| {
+        material.actions = vec![
+            DerivedAction {
+                id: task_id,
+                material_id: material.id,
+                kind: ActionKind::Task,
+                title: "Task".into(),
+                status: TaskStatus::Open,
+                due: None,
+                start: None,
+                end: None,
+                confidence: 0,
+                evidence: String::new(),
+            },
+            DerivedAction {
+                id: event_id,
+                material_id: material.id,
+                kind: ActionKind::Event,
+                title: "Event".into(),
+                status: TaskStatus::Open,
+                due: None,
+                start: Some(chrono::Utc::now()),
+                end: None,
+                confidence: 0,
+                evidence: String::new(),
+            },
+        ];
+        Ok(())
+    })
+    .unwrap();
+
+    let path = source(&d, material.id);
+    let valid_source = fs::read_to_string(&path).unwrap();
+    assert!(
+        v.mutate(material.id, 2, "invalid_duplicate", |material| {
+            material.actions[1].id = material.actions[0].id;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), valid_source);
+
+    let duplicate_source = valid_source.replace(
+        &format!("\"id\": \"{event_id}\""),
+        &format!("\"id\": \"{task_id}\""),
+    );
+    assert_ne!(duplicate_source, valid_source);
+    fs::write(&path, &duplicate_source).unwrap();
+
+    assert!(
+        v.mutate(material.id, 2, "task_update", |material| {
+            material.actions[0].status = TaskStatus::Done;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert!(v.get(material.id).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), duplicate_source);
+}
+#[test]
 fn missing_document_is_corrupt_not_silent_delete() {
     let (d, v) = vault();
     let m = v.capture_text(meta("Missing"), "keep".into()).unwrap();

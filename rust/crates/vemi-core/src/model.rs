@@ -5,6 +5,7 @@ use crate::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -315,6 +316,14 @@ impl Material {
                 return Err(DomainError::Invalid("Память слишком велика".into()));
             }
         }
+        let mut action_ids = HashSet::with_capacity(self.actions.len());
+        for action in &self.actions {
+            if !action_ids.insert(action.id) {
+                return Err(DomainError::Invalid(
+                    "Повторяющийся ID подтверждённого действия".into(),
+                ));
+            }
+        }
         for action in self.actions.iter().chain(&self.analysis.suggested_actions) {
             if action.material_id != self.id
                 || (action.status == TaskStatus::Done && action.kind != ActionKind::Task)
@@ -470,5 +479,69 @@ mod tests {
         );
         m.revision = u32::MAX;
         assert!(m.bump(Utc::now()).is_err());
+    }
+
+    fn action(id: Id, kind: ActionKind, title: &str) -> DerivedAction {
+        DerivedAction {
+            id,
+            material_id: Id::new(),
+            kind,
+            title: title.into(),
+            status: TaskStatus::Open,
+            due: None,
+            start: None,
+            end: None,
+            confidence: 0,
+            evidence: String::new(),
+        }
+    }
+
+    fn material_with_actions(mut actions: Vec<DerivedAction>) -> Material {
+        let mut material = Material::new(
+            MaterialKind::Text,
+            Metadata {
+                title: "Actions".into(),
+                ..Default::default()
+            },
+            Utc::now(),
+        );
+        for action in &mut actions {
+            action.material_id = material.id;
+        }
+        material.actions = actions;
+        material
+    }
+
+    #[test]
+    fn duplicate_confirmed_task_ids_are_rejected() {
+        let action_id = Id::new();
+        let material = material_with_actions(vec![
+            action(action_id, ActionKind::Task, "First"),
+            action(action_id, ActionKind::Task, "Second"),
+        ]);
+        assert!(material.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_task_and_event_ids_are_rejected() {
+        let action_id = Id::new();
+        let material = material_with_actions(vec![
+            action(action_id, ActionKind::Task, "Task"),
+            action(action_id, ActionKind::Event, "Event"),
+        ]);
+        assert!(material.validate().is_err());
+    }
+
+    #[test]
+    fn unique_confirmed_ids_are_valid_and_suggested_ids_are_independent() {
+        let shared_id = Id::new();
+        let mut material = material_with_actions(vec![
+            action(shared_id, ActionKind::Task, "Task"),
+            action(Id::new(), ActionKind::Event, "Event"),
+        ]);
+        let mut suggested = action(shared_id, ActionKind::Task, "Suggested task");
+        suggested.material_id = material.id;
+        material.analysis.suggested_actions = vec![suggested];
+        assert!(material.validate().is_ok());
     }
 }
