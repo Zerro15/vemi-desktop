@@ -29,6 +29,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [draftError, setDraftError] = useState(false);
   const [bodyTooLarge, setBodyTooLarge] = useState(false);
+  const [nulRejected, setNulRejected] = useState(false);
   const [smallScreen, setSmallScreen] = useState(false);
   const [mode, setMode] = useState<'edit' | 'preview' | 'split'>('split');
   const [mobileMode, setMobileMode] = useState<'edit' | 'preview'>('edit');
@@ -260,6 +261,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     retryCount.current = 0;
     if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
     setBodyTooLarge(false);
+    setNulRejected(false);
     showState(conflictRef.current ? 'conflict' : 'dirty');
     scheduleDraftAndSave(nextSequence, value);
   }, [scheduleDraftAndSave, showState]);
@@ -386,6 +388,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     </div>
     {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; проверьте доступность хранилища и нажмите «Сохранить».</p>}
     {bodyTooLarge && <p className="error" role="alert">Текст не добавлен: размер заметки не может превышать 1 МиБ в UTF-8.</p>}
+    {nulRejected && <p className="error" role="alert">Текст не добавлен: заметка не может содержать нулевой символ.</p>}
     {saveState === 'recovery-required' && <p className="error" role="alert">Состояние сохранения не удалось проверить. Локальный черновик сохранён; не повторяйте запись до перечитывания материала.</p>}
     {recoveryPrompt && recovered && !conflict && <div className="notice" role="alert">
       <p>Найден локальный черновик от {new Date(recovered.modifiedAt).toLocaleString()}. Он ещё не применён к заметке.</p>
@@ -404,7 +407,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     </div>}
     <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
       <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
-        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} readOnly={!loaded || recoveryPrompt || !!loadError} />
+        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || !!loadError} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
         <SafeMarkdownPreview source={buffer} api={api} />

@@ -17,11 +17,12 @@ const vemiEditorTheme = EditorView.theme({
   '.cm-selectionBackground, ::selection': { backgroundColor: 'var(--editor-selection)' },
 }, { dark: false });
 
-export function MarkdownCodeEditor({ value, onChange, onSave, onLimitExceeded, maxBytes = MAX_MARKDOWN_BODY_BYTES, readOnly = false }: {
+export function MarkdownCodeEditor({ value, onChange, onSave, onLimitExceeded, onNulDetected, maxBytes = MAX_MARKDOWN_BODY_BYTES, readOnly = false }: {
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
   onLimitExceeded?: () => void;
+  onNulDetected?: () => void;
   maxBytes?: number;
   readOnly?: boolean;
 }) {
@@ -34,8 +35,8 @@ export function MarkdownCodeEditor({ value, onChange, onSave, onLimitExceeded, m
   const byteLength = useRef(utf8Length(value));
   const maxBytesRef = useRef(maxBytes);
   maxBytesRef.current = maxBytes;
-  const latest = useRef({ onChange, onSave, onLimitExceeded });
-  latest.current = { onChange, onSave, onLimitExceeded };
+  const latest = useRef({ onChange, onSave, onLimitExceeded, onNulDetected });
+  latest.current = { onChange, onSave, onLimitExceeded, onNulDetected };
   readOnlyRef.current = readOnly;
 
   useEffect(() => {
@@ -49,10 +50,17 @@ export function MarkdownCodeEditor({ value, onChange, onSave, onLimitExceeded, m
           EditorState.transactionFilter.of(transaction => {
             if (!transaction.docChanged) return transaction;
             let nextBytes = byteLength.current;
+            let containsNul = false;
             transaction.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
               nextBytes -= utf8Length(transaction.startState.doc.sliceString(fromA, toA));
-              nextBytes += utf8Length(inserted.toString());
+              const text = inserted.toString();
+              if (text.includes('\0')) containsNul = true;
+              nextBytes += utf8Length(text);
             });
+            if (containsNul) {
+              latest.current.onNulDetected?.();
+              return [];
+            }
             if (nextBytes > maxBytesRef.current) {
               latest.current.onLimitExceeded?.();
               return [];

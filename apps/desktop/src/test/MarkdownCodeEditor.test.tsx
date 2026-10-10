@@ -46,4 +46,19 @@ describe('CodeMirror Markdown editor', () => {
     expect(changed).not.toHaveBeenCalled();
     expect(editor.textContent).toBe('a');
   });
+
+  it('rejects NUL before it can enter the canonical body or recovery draft', async () => {
+    const user = userEvent.setup();
+    const changed = vi.fn();
+    const nulDetected = vi.fn();
+    render(<MarkdownCodeEditor value="safe" onChange={changed} onSave={() => {}} onNulDetected={nulDetected} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.keyboard('{End}');
+    await user.paste('bad\0body');
+
+    expect(nulDetected).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe('safe');
+  });
 });
