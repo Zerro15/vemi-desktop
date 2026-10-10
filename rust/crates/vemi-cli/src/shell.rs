@@ -32,7 +32,13 @@ pub fn run(vault: &Path) -> Result<()> {
         if stdin.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
-        let tokens = tokenize(line.trim());
+        let tokens = match tokenize(line.trim()) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                println!("ошибка: {error}");
+                continue;
+            }
+        };
         if tokens.is_empty() {
             continue;
         }
@@ -506,30 +512,42 @@ fn render_material(m: &Material) -> String {
 }
 
 /// Split a line into tokens, honouring double quotes (`"много слов"`).
-fn tokenize(line: &str) -> Vec<String> {
+/// Inside quotes, `\\"` and `\\\\` escape a quote and a backslash.
+fn tokenize(line: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
-    for ch in line.chars() {
+    let mut token_started = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
+            '\\' if quoted => match chars.peek() {
+                Some('"' | '\\') => current.push(chars.next().expect("peeked character")),
+                _ => current.push(ch),
+            },
             '"' => {
                 quoted = !quoted;
-                if !quoted {
-                    out.push(std::mem::take(&mut current));
-                }
+                token_started = true;
             }
             c if c.is_whitespace() && !quoted => {
-                if !current.is_empty() {
+                if token_started {
                     out.push(std::mem::take(&mut current));
+                    token_started = false;
                 }
             }
-            c => current.push(c),
+            c => {
+                current.push(c);
+                token_started = true;
+            }
         }
     }
-    if !current.is_empty() {
+    if quoted {
+        return Err(DomainError::Invalid("кавычки не закрыты".into()));
+    }
+    if token_started {
         out.push(current);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -539,7 +557,7 @@ mod tests {
     #[test]
     fn tokenize_keeps_quoted_spans() {
         assert_eq!(
-            tokenize("capture text \"Планёрка\" \"обсудить релиз\""),
+            tokenize("capture text \"Планёрка\" \"обсудить релиз\"").unwrap(),
             vec![
                 "capture".to_string(),
                 "text".to_string(),
@@ -552,7 +570,7 @@ mod tests {
     #[test]
     fn tokenize_splits_plain_words() {
         assert_eq!(
-            tokenize("list --inbox"),
+            tokenize("list --inbox").unwrap(),
             vec!["list".to_string(), "--inbox".to_string()]
         );
     }
@@ -577,5 +595,19 @@ mod tests {
         );
         assert_eq!(auto_title("  \n строка "), "строка");
         assert_eq!(auto_title(&"я".repeat(500)).chars().count(), 200);
+    }
+
+    #[test]
+    fn tokenizer_supports_empty_and_escaped_quoted_arguments() {
+        assert_eq!(
+            tokenize(r#"update abc "" "quote: \"hello\" and \\ path""#).unwrap(),
+            vec!["update", "abc", "", r#"quote: "hello" and \ path"#]
+        );
+    }
+
+    #[test]
+    fn tokenizer_rejects_unclosed_quotes() {
+        let error = tokenize("capture text \"незакрыто").unwrap_err();
+        assert!(error.to_string().contains("кавычки не закрыты"));
     }
 }
