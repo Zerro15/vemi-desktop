@@ -77,10 +77,12 @@ function toActionInput(action: ActionWithDates): ActionInput {
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
-export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase }: {
+export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase, invalidatePendingOperation, finishCloseAttempt }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
+  invalidatePendingOperation?: () => number;
+  finishCloseAttempt?: (generation: number) => void;
   registerEditorFlush?: (flush: () => Promise<boolean>) => void;
   registerEditorCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
   registerEditorRebase?: (rebase: ((material: MaterialDto) => Promise<boolean>) | null) => void;
@@ -149,7 +151,11 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   }
   async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
   async function requestClose() {
-    const stored = await editorFlush.current?.() ?? true;
+    const generation = invalidatePendingOperation?.() ?? 0;
+    let stored = false;
+    try { stored = await editorFlush.current?.() ?? true; }
+    catch (e) { report(e); }
+    finally { finishCloseAttempt?.(generation); }
     if (stored) close();
     else setCloseBlocked(true);
   }

@@ -459,6 +459,61 @@ describe('Alpha local desktop UI', () => {
     expect(api.items).toHaveLength(1);
     expect(api.items[0].body).toBe('offline needle');
   });
+  it('keeps the editor locked while a card switch waits for recovery flush', async () => {
+    const { api, user } = await captured();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'second material');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await screen.findByRole('complementary', { name: 'Материал' });
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Входящие' }));
+    const cards = await screen.findAllByRole('button', { name: /Ждёт подтверждения/ });
+    expect(cards).toHaveLength(2);
+    await user.click(cards[0]);
+    await screen.findByRole('complementary', { name: 'Материал' });
+
+    let finishRecovery!: () => void;
+    api.saveEditorRecoveryDraft = request => new Promise(resolve => {
+      finishRecovery = () => {
+        const saved: EditorRecoveryDraftDto = { materialId: request.id, body: request.body, baseRevision: request.baseRevision, baseSourceToken: request.baseSourceToken, editSequence: request.editSequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${request.editSequence}`.padStart(64, '0') };
+        api.recovery.set(request.id, saved);
+        resolve(saved);
+      };
+    });
+    const editor = screen.getByTestId('markdown-editor');
+    await user.click(editor);
+    await user.paste('pending recovery before switch');
+    await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
+    await user.click(cards[1]);
+    await waitFor(() => expect(cards[1].hasAttribute('disabled')).toBe(true));
+    expect(editor.getAttribute('contenteditable')).toBe('false');
+    await act(async () => { finishRecovery(); });
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-material-id')).not.toBe(materialId));
+  });
+  it('does not let a close during mutation flush reopen the card afterward', async () => {
+    const { api, user } = await captured();
+    let finishRecovery!: () => void;
+    api.saveEditorRecoveryDraft = request => new Promise(resolve => {
+      finishRecovery = () => {
+        const saved: EditorRecoveryDraftDto = { materialId: request.id, body: request.body, baseRevision: request.baseRevision, baseSourceToken: request.baseSourceToken, editSequence: request.editSequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${request.editSequence}`.padStart(64, '0') };
+        api.recovery.set(request.id, saved);
+        resolve(saved);
+      };
+    });
+    const update = vi.spyOn(api, 'updateMaterial');
+    await user.click(screen.getByTestId('markdown-editor'));
+    await user.paste('pending recovery before mutation');
+    await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
+    await user.clear(screen.getByLabelText('Название материала'));
+    await user.type(screen.getByLabelText('Название материала'), 'changed title');
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    await waitFor(() => expect(finishRecovery).toBeDefined());
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    expect(screen.getByTestId('markdown-editor').getAttribute('contenteditable')).toBe('false');
+    await act(async () => { finishRecovery(); });
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Материал' })).toBeNull());
+    expect(update).not.toHaveBeenCalled();
+  });
   it('keeps an open note mounted when its latest recovery write is still in flight during capture', async () => {
     const { api, user } = await captured();
     const captureText = vi.fn(api.captureText.bind(api));

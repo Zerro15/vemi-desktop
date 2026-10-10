@@ -1,5 +1,5 @@
 //! Atomic, non-canonical editor drafts kept outside SQLite and FTS.
-use crate::vault::{atomic_write, directory, managed, reject_link, source_token};
+use crate::vault::{atomic_write, managed, reject_link, source_token};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,7 +22,51 @@ fn sync_directory(path: &Path) -> Result<()> {
         .map_err(|_| DomainError::Storage)?;
     #[cfg(not(unix))]
     let _ = path;
+    #[cfg(all(test, unix))]
+    tests::record_directory_sync();
     Ok(())
+}
+
+fn recovery_directory(root: &Path, id: Id) -> Result<PathBuf> {
+    let relative = format!(".vemi/recovery/{id}");
+    let mut current = root.to_path_buf();
+    for component in Path::new(&relative).components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(DomainError::Storage);
+        };
+        let parent = current.clone();
+        current.push(name);
+        reject_link(&current)?;
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_dir() {
+                    return Err(DomainError::Storage);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&current) {
+                    Ok(()) => sync_directory(&parent)?,
+                    // An external creator may win the race after the existence
+                    // check. Sync the parent anyway before acknowledging a save.
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        reject_link(&current)?;
+                        if !fs::symlink_metadata(&current)
+                            .map_err(|_| DomainError::Storage)?
+                            .file_type()
+                            .is_dir()
+                        {
+                            return Err(DomainError::Storage);
+                        }
+                        sync_directory(&parent)?;
+                    }
+                    Err(_) => return Err(DomainError::Storage),
+                }
+            }
+            Err(_) => return Err(DomainError::Storage),
+        }
+        reject_link(&current)?;
+    }
+    Ok(current)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,8 +155,7 @@ fn read_pair(id: Id, sidecar_path: PathBuf) -> Result<Option<StoredDraft>> {
 }
 
 fn read_all(root: &std::path::Path, id: Id) -> Result<Vec<StoredDraft>> {
-    let relative = format!(".vemi/recovery/{id}");
-    let path = managed(root, &relative)?;
+    let path = managed(root, &format!(".vemi/recovery/{id}"))?;
     let entries = match fs::read_dir(&path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -169,12 +212,11 @@ pub(crate) fn save(
         }
     }
 
-    let relative = format!(".vemi/recovery/{id}");
-    directory(root, &relative)?;
+    let directory = recovery_directory(root, id)?;
     let nonce = Id::new();
     let stem = format!("{edit_sequence}-{nonce}");
-    let body_path = managed(root, &format!("{relative}/{stem}.md"))?;
-    let sidecar_path = managed(root, &format!("{relative}/{stem}.json"))?;
+    let body_path = managed(&directory, &format!("{stem}.md"))?;
+    let sidecar_path = managed(&directory, &format!("{stem}.json"))?;
     let body_bytes = body.as_bytes();
     let sidecar = Sidecar {
         format_version: 1,
@@ -236,4 +278,40 @@ pub(crate) fn delete(
     fs::remove_file(&current.sidecar_path).map_err(|_| DomainError::Storage)?;
     sync_directory(current.sidecar_path.parent().ok_or(DomainError::Storage)?)?;
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! { static DIRECTORY_SYNCS: Cell<usize> = const { Cell::new(0) }; }
+
+    pub(super) fn record_directory_sync() {
+        DIRECTORY_SYNCS.with(|count| count.set(count.get() + 1));
+    }
+
+    #[test]
+    fn first_recovery_save_syncs_each_new_parent_entry_before_returning() {
+        let root = tempfile::tempdir().unwrap();
+        DIRECTORY_SYNCS.with(|count| count.set(0));
+        let id = Id::new();
+        let source = b"canonical source";
+        let base_token = source_token(source);
+
+        save(root.path(), id, 1, &base_token, 1, "draft body").unwrap();
+
+        let recovery = root.path().join(".vemi").join("recovery");
+        assert!(recovery.join(id.to_string()).is_dir());
+        assert_eq!(
+            DIRECTORY_SYNCS.with(Cell::get),
+            3,
+            "root, .vemi, and recovery parent entries must be synced"
+        );
+        assert_eq!(get(root.path(), id).unwrap().unwrap().body, "draft body");
+
+        // Existing directories need no extra parent sync on later autosaves.
+        save(root.path(), id, 1, &base_token, 2, "second draft").unwrap();
+        assert_eq!(DIRECTORY_SYNCS.with(Cell::get), 3);
+    }
 }

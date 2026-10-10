@@ -44,14 +44,23 @@ export function App({ api }: { api: VemiApi }) {
   const registerEditorFlush = useCallback((flush: () => Promise<boolean>) => { editorFlush.current = flush; }, []);
   const registerEditorCanonicalFlush = useCallback((flush: (() => Promise<number | null>) | null) => { editorCanonicalFlush.current = flush; }, []);
   const registerEditorRebase = useCallback((rebase: ((material: MaterialDto) => Promise<boolean>) | null) => { editorRebase.current = rebase; }, []);
+  const invalidatePendingOperation = useCallback(() => ++opening.current, []);
+  const finishCloseAttempt = useCallback((current: number) => { if (current === opening.current) setBusy(false); }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
     void (async () => {
-      if (editorFlush.current && !(await editorFlush.current())) {
-        setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
-        return;
+      const current = ++opening.current;
+      setBusy(true);
+      try {
+        if (editorFlush.current && !(await editorFlush.current())) {
+          if (current === opening.current) setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
+          return;
+        }
+        if (current !== opening.current) return;
+        setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+      } finally {
+        if (current === opening.current) setBusy(false);
       }
-      opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
     })();
   }, []);
   const refresh = useCallback(async () => {
@@ -73,11 +82,17 @@ export function App({ api }: { api: VemiApi }) {
       if (e.key === 'Escape' && selected) {
         e.preventDefault();
         void (async () => {
-          if (editorFlush.current && !(await editorFlush.current())) {
-            setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
-            return;
+          const current = ++opening.current;
+          setBusy(true);
+          try {
+            if (editorFlush.current && !(await editorFlush.current())) {
+              if (current === opening.current) setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
+              return;
+            }
+            if (current === opening.current) setSelected(null);
+          } finally {
+            if (current === opening.current) setBusy(false);
           }
-          opening.current++; setSelected(null);
         })();
       }
     };
@@ -114,39 +129,47 @@ export function App({ api }: { api: VemiApi }) {
     return () => { active = false; remove.forEach(fn => fn()); };
   }, [api, refresh, selected?.id]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
+    const current = ++opening.current;
     setBusy(true); setError(null); setNotice('');
     try {
       if (selected && !clearCapture && editorCanonicalFlush.current && await editorCanonicalFlush.current() === null) {
-        setError({ code: 'storage', message: 'Заметку не удалось надёжно сохранить. Операция отменена, текущая карточка остаётся открытой.' });
+        if (current === opening.current) setError({ code: 'storage', message: 'Заметку не удалось надёжно сохранить. Операция отменена, текущая карточка остаётся открытой.' });
         return;
       }
+      if (current !== opening.current) return;
       if (selected && editorFlush.current && !(await editorFlush.current())) {
-        setError({ code: 'storage', message: 'Черновик заметки не сохранён. Операция отменена, текущая карточка остаётся открытой.' });
+        if (current === opening.current) setError({ code: 'storage', message: 'Черновик заметки не сохранён. Операция отменена, текущая карточка остаётся открытой.' });
         return;
       }
-      const current = ++opening.current;
+      if (current !== opening.current) return;
       const material = await operation();
+      if (current !== opening.current) return;
       if (selected && material.id === selected.id && !material.deletedAt && editorRebase.current && !(await editorRebase.current(material))) {
-        setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
+        if (current === opening.current) setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
       }
-      if (current === opening.current) setSelected(material.deletedAt ? null : material);
+      if (current !== opening.current) return;
+      setSelected(material.deletedAt ? null : material);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
       return material;
-    } catch (e) { const issue = localError(e); if (issue.code !== 'cancelled') setError(issue); }
-    finally { setBusy(false); }
+    } catch (e) { const issue = localError(e); if (current === opening.current && issue.code !== 'cancelled') setError(issue); }
+    finally { if (current === opening.current) setBusy(false); }
   }
   async function open(id: string) {
-    if (selected && selected.id !== id && editorFlush.current && !(await editorFlush.current())) {
-      setError({ code: 'storage', message: 'Черновик заметки не сохранён. Текущая карточка остаётся открытой.' });
-      return;
-    }
     const current = ++opening.current;
     setError(null);
     setBusy(true);
-    try { const m = await api.getMaterial(id); if (current === opening.current) setSelected(m); } catch (e) { if (current === opening.current) setError(localError(e)); }
-    finally { setBusy(false); }
+    try {
+      if (selected && selected.id !== id && editorFlush.current && !(await editorFlush.current())) {
+        if (current === opening.current) setError({ code: 'storage', message: 'Черновик заметки не сохранён. Текущая карточка остаётся открытой.' });
+        return;
+      }
+      if (current !== opening.current) return;
+      const m = await api.getMaterial(id);
+      if (current === opening.current) setSelected(m);
+    } catch (e) { if (current === opening.current) setError(localError(e)); }
+    finally { if (current === opening.current) setBusy(false); }
   }
   async function storageAction(command: 'check' | 'backup') {
     setStorageBusy(true); setStorageError('');
@@ -205,6 +228,8 @@ export function App({ api }: { api: VemiApi }) {
       registerEditorFlush={registerEditorFlush}
       registerEditorCanonicalFlush={registerEditorCanonicalFlush}
       registerEditorRebase={registerEditorRebase}
-      close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
+      invalidatePendingOperation={invalidatePendingOperation}
+      finishCloseAttempt={finishCloseAttempt}
+      close={() => { opening.current++; setBusy(false); setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }
