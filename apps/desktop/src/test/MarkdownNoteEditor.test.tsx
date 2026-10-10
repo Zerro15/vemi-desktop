@@ -122,4 +122,24 @@ describe('Markdown note editor autosave and recovery', () => {
     await user.click(screen.getByRole('button', { name: 'Редактировать' }));
     expect(screen.getByRole('textbox', { name: 'Редактор Markdown' })).toBe(editor);
   });
+
+  it('retries a transient canonical save failure without losing the recovery draft', async () => {
+    const { api, material, drafts } = setup({ body: '' });
+    const retry = vi.fn(async (request: { body: string; editSequence: number }) => {
+      material.body = request.body;
+      material.revision++;
+      return { id, revision: material.revision, sourceToken: `${material.revision}`.padStart(64, '0'), editSequence: request.editSequence, sourceDocumentFormat: 1 };
+    });
+    api.saveEditorDocument = vi.fn().mockRejectedValueOnce(new Error('temporary filesystem error')).mockImplementation(retry) as typeof api.saveEditorDocument;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('recoverable body');
+
+    await waitFor(() => expect(api.saveEditorDocument).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    await screen.findByText('Сохранено');
+    expect(material.body).toBe('recoverable body');
+    expect(drafts.size).toBe(0);
+  });
 });

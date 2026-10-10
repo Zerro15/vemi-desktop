@@ -28,6 +28,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
   const [recoveryPrompt, setRecoveryPrompt] = useState(false);
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [draftError, setDraftError] = useState(false);
+  const [bodyTooLarge, setBodyTooLarge] = useState(false);
   const [smallScreen, setSmallScreen] = useState(false);
   const [mode, setMode] = useState<'edit' | 'preview' | 'split'>('split');
   const [mobileMode, setMobileMode] = useState<'edit' | 'preview'>('edit');
@@ -45,6 +46,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
   const queue = useRef<Promise<void>>(Promise.resolve());
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryCount = useRef(0);
   const onCanonicalSaveRef = useRef(onCanonicalSave);
   onCanonicalSaveRef.current = onCanonicalSave;
 
@@ -103,6 +106,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
       mounted.current = false;
       if (draftTimer.current) clearTimeout(draftTimer.current);
       if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (retryTimer.current) clearTimeout(retryTimer.current);
       const current = canonicalRef.current;
       const text = bufferRef.current;
       const editSequence = sequence.current;
@@ -141,11 +145,10 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     } catch {
       if (mounted.current && editSequence === sequence.current) {
         setDraftError(true);
-        showState('error');
       }
       return null;
     }
-  }, [api, id, showState]);
+  }, [api, id]);
 
   const enqueue = useCallback((operation: () => Promise<void>) => {
     const next = queue.current.then(operation, operation);
@@ -186,6 +189,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
       draftBaseRef.current = { body, revision: saved.revision, sourceToken: saved.sourceToken };
       if (editSequence === sequence.current && body === bufferRef.current) {
         dirty.current = false;
+        retryCount.current = 0;
+        if (retryTimer.current) clearTimeout(retryTimer.current);
         setDraftError(false);
         showState('saved');
         await removeDraft(draft);
@@ -219,9 +224,17 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
         }
       } else {
         showState('error');
+        const retryDelays = [1_000, 3_000, 8_000];
+        if (editSequence === sequence.current && retryCount.current < retryDelays.length && !retryTimer.current) {
+          const delay = retryDelays[retryCount.current++];
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = null;
+            void enqueue(() => persistAndSave(editSequence, body));
+          }, delay);
+        }
       }
     }
-  }, [api, applyCanonical, id, persistRecovery, removeDraft, showState]);
+  }, [api, applyCanonical, enqueue, id, persistRecovery, removeDraft, showState]);
 
   const scheduleDraftAndSave = useCallback((editSequence: number, body: string) => {
     if (draftTimer.current) clearTimeout(draftTimer.current);
@@ -244,6 +257,9 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
       return;
     }
     sequence.current = nextSequence;
+    retryCount.current = 0;
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+    setBodyTooLarge(false);
     showState(conflictRef.current ? 'conflict' : 'dirty');
     scheduleDraftAndSave(nextSequence, value);
   }, [scheduleDraftAndSave, showState]);
@@ -275,6 +291,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     const text = bufferRef.current;
     if (draftTimer.current) clearTimeout(draftTimer.current);
     if (saveTimer.current) clearTimeout(saveTimer.current);
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+    retryCount.current = 0;
     void enqueue(() => persistAndSave(editSequence, text));
   }, [enqueue, persistAndSave]);
 
@@ -366,7 +384,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
         <button type="button" onClick={saveNow} disabled={!loaded || !dirty.current || !!conflict}>Сохранить · Ctrl+S</button>
       </div>
     </div>
-    {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; сохранение заметки будет повторено.</p>}
+    {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; проверьте доступность хранилища и нажмите «Сохранить».</p>}
+    {bodyTooLarge && <p className="error" role="alert">Текст не добавлен: размер заметки не может превышать 1 МиБ в UTF-8.</p>}
     {saveState === 'recovery-required' && <p className="error" role="alert">Состояние сохранения не удалось проверить. Локальный черновик сохранён; не повторяйте запись до перечитывания материала.</p>}
     {recoveryPrompt && recovered && !conflict && <div className="notice" role="alert">
       <p>Найден локальный черновик от {new Date(recovered.modifiedAt).toLocaleString()}. Он ещё не применён к заметке.</p>
@@ -385,12 +404,13 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: 
     </div>}
     <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
       <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
-        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} readOnly={!loaded || recoveryPrompt || !!loadError} />
+        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} readOnly={!loaded || recoveryPrompt || !!loadError} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
         <SafeMarkdownPreview source={buffer} api={api} />
       </div>
     </div>
     {draftError && <p className="hint">Не закрывайте карточку, пока не скопируете текст или не появится «Сохранено».</p>}
+    {saveState === 'error' && <p className="error" role="alert">Автосохранение не удалось после повторных попыток. Черновик восстановления сохранён, если хранилище доступно; нажмите «Сохранить» для повтора.</p>}
   </section>;
 }

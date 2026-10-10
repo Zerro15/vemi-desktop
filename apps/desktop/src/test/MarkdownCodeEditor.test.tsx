@@ -31,4 +31,19 @@ describe('CodeMirror Markdown editor', () => {
     await user.keyboard('{Control>}f{/Control}');
     expect(await screen.findByRole('textbox', { name: /find/i })).toBeTruthy();
   });
+
+  it('rejects edits that exceed the UTF-8 body byte limit', async () => {
+    const user = userEvent.setup();
+    const changed = vi.fn();
+    const exceeded = vi.fn();
+    render(<MarkdownCodeEditor value="a" onChange={changed} onSave={() => {}} onLimitExceeded={exceeded} maxBytes={4} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.keyboard('{End}');
+    await user.paste('éé');
+
+    expect(exceeded).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe('a');
+  });
 });
