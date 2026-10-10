@@ -2,6 +2,7 @@ use crate::db::Db;
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -190,6 +191,13 @@ impl Inner {
         managed(&self.root, &format!("materials/{id}/source.md"))
     }
     fn read(&self, id: Id) -> Result<Material> {
+        self.read_document(id, false).map(|(material, _)| material)
+    }
+    fn read_with_hash(&self, id: Id) -> Result<(Material, [u8; 32])> {
+        self.read_document(id, true)
+            .and_then(|(material, hash)| Ok((material, hash.ok_or(DomainError::Corrupt)?)))
+    }
+    fn read_document(&self, id: Id, calculate_hash: bool) -> Result<(Material, Option<[u8; 32]>)> {
         let path = self.source(id)?;
         let file = File::open(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -208,6 +216,7 @@ impl Inner {
         if text.len() as u64 > DOCUMENT_LIMIT {
             return Err(DomainError::Corrupt);
         }
+        let hash = calculate_hash.then(|| Sha256::digest(text.as_bytes()).into());
         let material = parse_document(&text)?;
         if material.id != id {
             return Err(DomainError::Corrupt);
@@ -219,15 +228,20 @@ impl Inner {
                 _ => return Err(DomainError::MissingOriginal),
             }
         }
-        Ok(material)
+        Ok((material, hash))
     }
     fn write(&self, m: &Material) -> Result<()> {
+        self.write_with_hash(m).map(|_| ())
+    }
+    fn write_with_hash(&self, m: &Material) -> Result<[u8; 32]> {
         directory(&self.root, &format!("materials/{}", m.id))?;
         let doc = document(m)?;
         if doc.len() as u64 > DOCUMENT_LIMIT {
             return Err(DomainError::Invalid("Документ слишком велик".into()));
         }
-        atomic_write(&self.source(m.id)?, doc.as_bytes())
+        let hash = Sha256::digest(doc.as_bytes()).into();
+        atomic_write(&self.source(m.id)?, doc.as_bytes())?;
+        Ok(hash)
     }
     fn index(&self, m: &Material) -> Result<()> {
         let conn = self.db.lock();
@@ -356,20 +370,23 @@ impl Inner {
             ));
         }
         let base = managed(&self.root, "materials")?;
-        let mut snapshots = vec![];
-        let mut normalize_sources = vec![];
-        // A missing directory is never a tombstone. Preserve every last-known row.
-        let known: std::collections::HashMap<String, String> = {
+        // Keep only identifiers while scanning; snapshots may each contain multi-megabyte
+        // bodies and extracted text. A missing directory is never a tombstone.
+        let mut known_ids: std::collections::HashSet<Id> = {
             let conn = self.db.lock();
             let mut stmt = conn
-                .prepare("SELECT id,snapshot FROM materials")
+                .prepare("SELECT id FROM materials")
                 .map_err(sql_error)?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            stmt.query_map([], |r| r.get::<_, String>(0))
                 .map_err(sql_error)?
-                .collect::<std::result::Result<_, _>>()
-                .map_err(sql_error)?
+                .map(|row| {
+                    row.map_err(sql_error)?
+                        .parse()
+                        .map_err(|_| DomainError::Corrupt)
+                })
+                .collect::<Result<_>>()?
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut ids = Vec::new();
         for entry in fs::read_dir(base).map_err(io_error)? {
             fault("scan")?;
             let entry = entry.map_err(io_error)?;
@@ -382,102 +399,161 @@ impl Inner {
                 .into_string()
                 .map_err(|_| DomainError::Corrupt)?;
             let id: Id = name.parse().map_err(|_| DomainError::Corrupt)?;
-            if name != id.to_string() || seen.contains(&name) {
+            if name != id.to_string() {
                 return Err(DomainError::Corrupt);
             }
             // Ignore incomplete capture directory only if it has no source document.
             if !self.source(id)?.try_exists().map_err(io_error)? {
-                let known: bool = self
-                    .db
-                    .lock()
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
-                        [id.to_string()],
-                        |r| r.get(0),
-                    )
-                    .map_err(sql_error)?;
-                if known {
+                if known_ids.contains(&id) {
                     return Err(DomainError::Corrupt);
                 }
                 continue;
             }
-            let mut m = self.read(id)?;
-            fault("parse")?;
-            seen.insert(id.to_string());
-            let parsed = m.clone();
-            if m.kind == MaterialKind::Pdf
-                && m.pdf_text_status == vemi_core::model::PdfTextStatus::Pending
-            {
-                let original = managed(
-                    &self.root,
-                    m.original_ref
-                        .as_deref()
-                        .ok_or(DomainError::MissingOriginal)?,
-                )?;
-                crate::pdf::extract_file(&mut m, &original);
-            }
-            let source = m.clone();
-            let mut derived_only = false;
-            if let Some(old) = known.get(&name) {
-                let previous: Material =
-                    serde_json::from_str(old).map_err(|_| DomainError::Corrupt)?;
-                let mut without_pdf_derivative = m.clone();
-                without_pdf_derivative.extracted_text = previous.extracted_text.clone();
-                without_pdf_derivative.pdf_text_status = previous.pdf_text_status;
-                derived_only = without_pdf_derivative == previous;
-                if m != previous && m.revision <= previous.revision {
-                    m.revision = previous.revision;
-                    if derived_only {
-                        m.updated_at = previous.updated_at;
-                    } else {
-                        m.bump(Utc::now())?;
-                    }
-                }
-            }
-            if m != parsed || (m != source && !derived_only) {
-                normalize_sources.push(m.clone());
-            }
-            snapshots.push(m);
+            ids.push(id);
         }
-        if known.keys().any(|id| !seen.contains(id)) {
+        ids.sort_unstable();
+
+        // Pass one validates every canonical document before any index update. It
+        // retains only changed IDs and source-content hashes, never full Materials.
+        let mut changed = Vec::new();
+        let mut all_hashes = fts_version.is_none().then(|| Vec::with_capacity(ids.len()));
+        let mut needs_task_state_v2 = false;
+        for id in &ids {
+            fault("parse")?;
+            let (parsed, source_hash) = self.read_with_hash(*id)?;
+            let previous = self.snapshot(*id)?;
+            let (material, normalize_source) =
+                self.prepare_refresh_material(parsed, previous.as_ref())?;
+            known_ids.remove(id);
+            needs_task_state_v2 |= crate::format::needs_task_state_v2(&material);
+            let current = serde_json::to_string(&material).map_err(|_| DomainError::Corrupt)?;
+            let previous_json = previous
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| DomainError::Corrupt)?;
+            if previous_json.as_deref() != Some(current.as_str()) || normalize_source {
+                changed.push((*id, source_hash));
+            }
+            if let Some(all_hashes) = &mut all_hashes {
+                all_hashes.push((*id, source_hash));
+            }
+        }
+        if !known_ids.is_empty() {
             return Err(DomainError::Corrupt);
         }
-        // No source writes until the complete scan and all parses succeeded.
+
+        // No source writes or index updates until the complete scan and all parses
+        // succeeded. The apply pass is sorted and processes one full Material at a time.
         fault("scan_apply")?;
-        if snapshots.iter().any(crate::format::needs_task_state_v2) {
+        if needs_task_state_v2 {
             crate::format::mark_task_state_v2(&self.root)?;
         }
-        for m in &normalize_sources {
-            self.write(m)?;
-        }
-        let mut changed = Vec::new();
-        for m in &snapshots {
-            let current = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
-            if known.get(&m.id.to_string()) != Some(&current) {
-                changed.push(m);
+        let apply_ids: Vec<(Id, [u8; 32])> = if let Some(all_hashes) = all_hashes {
+            // Rebuild needs every current source. Hashes make the apply pass detect
+            // external edits between validation and application without relying on mtime.
+            all_hashes
+        } else {
+            changed.into_iter().collect()
+        };
+        // Complete canonical source normalization before acquiring SQLite's write
+        // transaction, and retain only the post-write content hashes for verification.
+        let mut prepared_hashes = Vec::with_capacity(apply_ids.len());
+        for (id, expected_hash) in &apply_ids {
+            fault("parse")?;
+            let (parsed, actual_hash) = self.read_with_hash(*id)?;
+            if *expected_hash != actual_hash {
+                return Err(DomainError::Conflict);
             }
+            let previous = self.snapshot(*id)?;
+            let (material, normalize_source) =
+                self.prepare_refresh_material(parsed, previous.as_ref())?;
+            let prepared_hash = if normalize_source {
+                self.write_with_hash(&material)?
+            } else {
+                actual_hash
+            };
+            prepared_hashes.push((*id, prepared_hash));
         }
         self.db.transaction(&mut || {
             if fts_version.is_none() {
-                // Old indexes contain unnormalized ё. Rebuild from validated sources atomically.
                 self.db
                     .lock()
                     .execute("DELETE FROM material_fts", [])
                     .map_err(sql_error)?;
-                Self::index_many(&self.db.lock(), snapshots.iter())?;
+            }
+            for (id, expected_hash) in &prepared_hashes {
+                fault("parse")?;
+                let (material, actual_hash) = self.read_with_hash(*id)?;
+                if *expected_hash != actual_hash {
+                    return Err(DomainError::Conflict);
+                }
+                self.index(&material)?;
+            }
+            if fts_version.is_none() {
                 self.db
                     .lock()
                     .execute(
-                        "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1)",
+                        "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1)
+                         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         [FTS_CONTENT_VERSION],
                     )
                     .map_err(sql_error)?;
-            } else {
-                Self::index_many(&self.db.lock(), changed.iter().copied())?;
             }
             fault("scan_commit")?;
             Ok(())
         })
+    }
+    fn snapshot(&self, id: Id) -> Result<Option<Material>> {
+        let snapshot: Option<String> = self
+            .db
+            .lock()
+            .query_row(
+                "SELECT snapshot FROM materials WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        snapshot
+            .map(|json| serde_json::from_str(&json).map_err(|_| DomainError::Corrupt))
+            .transpose()
+    }
+    fn prepare_refresh_material(
+        &self,
+        mut m: Material,
+        previous: Option<&Material>,
+    ) -> Result<(Material, bool)> {
+        let parsed = m.clone();
+        if m.kind == MaterialKind::Pdf
+            && m.pdf_text_status == vemi_core::model::PdfTextStatus::Pending
+        {
+            let original = managed(
+                &self.root,
+                m.original_ref
+                    .as_deref()
+                    .ok_or(DomainError::MissingOriginal)?,
+            )?;
+            crate::pdf::extract_file(&mut m, &original);
+        }
+        let source = m.clone();
+        let mut derived_only = false;
+        if let Some(previous) = previous {
+            let mut without_pdf_derivative = m.clone();
+            without_pdf_derivative.extracted_text = previous.extracted_text.clone();
+            without_pdf_derivative.pdf_text_status = previous.pdf_text_status;
+            derived_only = without_pdf_derivative == *previous;
+            if m != *previous && m.revision <= previous.revision {
+                m.revision = previous.revision;
+                if derived_only {
+                    m.updated_at = previous.updated_at;
+                } else {
+                    m.bump(Utc::now())?;
+                }
+            }
+        }
+        let normalize_source = m != parsed || (m != source && !derived_only);
+        Ok((m, normalize_source))
     }
     fn save(&self, m: &Material, action: &str) -> Result<()> {
         fault(&format!("{action}_before_source"))?;

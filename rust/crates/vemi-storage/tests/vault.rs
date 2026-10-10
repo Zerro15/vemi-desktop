@@ -41,6 +41,32 @@ fn source(d: &TempDir, id: impl std::fmt::Display) -> std::path::PathBuf {
     d.path().join(format!("materials/{id}/source.md"))
 }
 
+fn edit_source_header(
+    d: &TempDir,
+    id: impl std::fmt::Display,
+    edit: impl FnOnce(&mut serde_json::Value),
+) {
+    let path = source(d, id);
+    let document = fs::read_to_string(&path).unwrap();
+    let header = document
+        .strip_prefix("---vemi-json\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap()
+        .0;
+    let body = document.split_once("\n---\n").unwrap().1;
+    let mut value: serde_json::Value = serde_json::from_str(header).unwrap();
+    edit(&mut value);
+    fs::write(
+        path,
+        format!(
+            "---vemi-json\n{}\n---\n{body}",
+            serde_json::to_string_pretty(&value).unwrap()
+        ),
+    )
+    .unwrap();
+}
+
 fn pdf_with_content(content: &str) -> Vec<u8> {
     pdf_with_stream(&format!("BT /F1 12 Tf 72 720 Td ({content}) Tj ET"))
 }
@@ -299,15 +325,48 @@ fn task_state_and_due_roundtrip_restart_and_rebuild_without_changing_other_actio
 #[test]
 fn list_tasks_filters_large_vault_with_many_materials_without_tasks() {
     let (_d, v) = vault();
+    let mut no_task_ids = Vec::new();
     for index in 0..256 {
-        v.capture_text(
-            meta(&format!("No task {index}")),
-            "large source payload ".repeat(512),
-        )
-        .unwrap();
+        no_task_ids.push(
+            v.capture_text(
+                meta(&format!("No task {index}")),
+                "large source payload ".repeat(512),
+            )
+            .unwrap()
+            .id,
+        );
     }
     let older_task = v.create_task("Older task".into(), None).unwrap();
     let newer_task = v.create_task("Newer task".into(), None).unwrap();
+
+    // Exercise a Vault where text payloads dwarf the small task projection.
+    // Source files stay below DOCUMENT_LIMIT while the full-vault payload is >8 MiB.
+    for id in no_task_ids {
+        fs::write(source(&_d, id), {
+            let path = source(&_d, id);
+            let doc = fs::read_to_string(path).unwrap();
+            format!("{doc}{}", "body ".repeat(6_400))
+        })
+        .unwrap();
+    }
+    let input = tempfile::tempdir().unwrap();
+    let pdf_path = input.path().join("large-extraction.pdf");
+    fs::write(&pdf_path, pdf_with_content("pdf extraction fixture")).unwrap();
+    for index in 0..16 {
+        let pdf = v
+            .capture_file(meta(&format!("Large extracted text {index}")), &pdf_path)
+            .unwrap();
+        assert_eq!(pdf.pdf_text_status, PdfTextStatus::Extracted);
+        edit_source_header(&_d, pdf.id, |header| {
+            header["extractedText"] = serde_json::Value::String("extracted ".repeat(12_000));
+        });
+        fs::write(source(&_d, pdf.id), {
+            let path = source(&_d, pdf.id);
+            let doc = fs::read_to_string(path).unwrap();
+            format!("{doc}{}", "pdf body ".repeat(12_000))
+        })
+        .unwrap();
+    }
 
     let tasks = v.list_tasks().unwrap();
     assert_eq!(
@@ -320,6 +379,40 @@ fn list_tasks_filters_large_vault_with_many_materials_without_tasks() {
             .iter()
             .all(|action| action.kind == ActionKind::Task)
     }));
+    let repeated = v.list_tasks().unwrap();
+    assert_eq!(
+        repeated, tasks,
+        "repeated task projection must not duplicate rows"
+    );
+}
+
+#[test]
+fn list_tasks_reconciles_external_edits_and_refuses_missing_known_source() {
+    let (d, v) = vault();
+    let task = v.create_task("Before external edit".into(), None).unwrap();
+    let action_id = task.actions[0].id;
+    edit_source_header(&d, task.id, |header| {
+        header["metadata"]["title"] = "After external edit".into();
+        header["metadata"]["project"] = "External".into();
+        header["metadata"]["tags"] = serde_json::json!(["edited", "task"]);
+        header["actions"][0]["due"] = "2026-10-11".into();
+        header["actions"][0]["status"] = "done".into();
+    });
+
+    let summaries = v.list_tasks().unwrap();
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[0];
+    assert_eq!(summary.title, "After external edit");
+    assert_eq!(summary.project, "External");
+    assert_eq!(summary.tags, vec!["edited".to_string(), "task".to_string()]);
+    assert!(summary.revision > task.revision);
+    assert_eq!(summary.tasks.len(), 1);
+    assert_eq!(summary.tasks[0].id, action_id);
+    assert_eq!(summary.tasks[0].status, TaskStatus::Done);
+    assert_eq!(summary.tasks[0].due.unwrap().to_string(), "2026-10-11");
+
+    fs::remove_file(source(&d, task.id)).unwrap();
+    assert!(matches!(v.list_tasks(), Err(DomainError::Corrupt)));
 }
 #[test]
 fn soft_delete_retains_sources_and_hides_search() {
