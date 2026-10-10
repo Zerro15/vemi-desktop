@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
-import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
+import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage, EditorRecoveryDraftDto, SaveEditorDocumentRequest, SaveEditorRecoveryDraftRequest } from '../../../../bindings/types';
 const materialId = '00000000-0000-7000-8000-000000000001';
 function action(overrides: Partial<ActionDto> = {}): ActionDto {
   return { id: 'action-1', materialId, kind: 'task', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
@@ -22,12 +22,13 @@ class FakeApi implements VemiApi {
   confirmRequests: ConfirmRequest[] = [];
   removed = vi.fn();
   changed: () => void = () => {};
+  closeRequested: (() => Promise<boolean>) | null = null;
   async captureText(r: CaptureTextRequest) { const id = this.items.length === 0 ? materialId : materialId.replace(/1$/, String(this.items.length + 1)); const m = fixture(r, id); m.analysis.suggestedActions = this.suggestions.map(a => ({ ...a, materialId: id })); m.actions = this.initialActions.map(a => ({ ...a, materialId: id })); this.items.push(m); return m; }
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
   async captureFile(r: CaptureFileRequest) { const m = await this.captureText({ ...r, body: '' }); m.kind = 'pdf'; m.pdfTextStatus = 'no_text'; m.originalRef = 'originals/id/source.pdf'; m.originalName = 'fixture.pdf'; return m; }
   async getMaterial(id: string) { return this.items.find(m => m.id === id)!; }
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
-  async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
+  async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); if (m.revision !== r.expectedRevision) throw { code: 'conflict', message: 'conflict' }; m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
   async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; const previous = m.actions; const retained = new Set<string>(); m.actions = r.actions.map((a, index) => { const match = previous.find(old => !retained.has(old.id) && old.kind === a.kind && old.title === a.title && old.due === (a.due ?? null) && old.start === (a.start ?? null) && old.end === (a.end ?? null)); if (match) retained.add(match.id); return { id: match?.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' }; }); m.revision++; return { ...m }; }
   async reanalyzeMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.analysis.provider = 'noop: no model'; m.revision++; return { ...m }; }
@@ -36,6 +37,15 @@ class FakeApi implements VemiApi {
   async setStoragePolicy(r: PolicyRequest) { const m = await this.getMaterial(r.id); m.policy = r.policy; m.revision++; return { ...m }; }
   async requestAiProcessing(r: AiRequest) { return this.reanalyzeMaterial(r); }
   async inspectOriginal() { return { name: 'fixture.txt', sizeBytes: 16, preview: 'original fixture' }; }
+  recovery = new Map<string, EditorRecoveryDraftDto>();
+  async openEditorDocument(id: string) { const m = await this.getMaterial(id); return { material: m, sourceToken: `${m.revision}`.padStart(64, '0'), sourceDocumentFormat: 1 }; }
+  async saveEditorDocument(r: SaveEditorDocumentRequest) { const m = await this.getMaterial(r.id); if (m.revision !== r.expectedRevision || `${m.revision}`.padStart(64, '0') !== r.expectedSourceToken) throw { code: 'conflict', message: 'conflict' }; m.body = r.body; m.revision++; return { id: m.id, revision: m.revision, sourceToken: `${m.revision}`.padStart(64, '0'), editSequence: r.editSequence, sourceDocumentFormat: 1 }; }
+  async getEditorRecoveryDraft(id: string) { return this.recovery.get(id) ?? null; }
+  async saveEditorRecoveryDraft(r: SaveEditorRecoveryDraftRequest) { const draft: EditorRecoveryDraftDto = { materialId: r.id, body: r.body, baseRevision: r.baseRevision, baseSourceToken: r.baseSourceToken, editSequence: r.editSequence, modifiedAt: '2026-10-10T00:00:00Z', draftToken: `${r.editSequence}`.padStart(64, '0') }; this.recovery.set(r.id, draft); return draft; }
+  async deleteEditorRecoveryDraft(id: string, editSequence: number, draftToken: string) { const current = this.recovery.get(id); if (current?.editSequence !== editSequence || current.draftToken !== draftToken) return false; this.recovery.delete(id); return true; }
+  async openExternal() {}
+  async onCloseRequested(handler: () => Promise<boolean>) { this.closeRequested = handler; return this.removed; }
+  async requestClose() { return this.closeRequested ? !(await this.closeRequested()) : false; }
   async status() { return { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
   async subscribe(changed: () => void) { this.changed = changed; return [this.removed]; }
 }
@@ -53,6 +63,29 @@ function existingActions(count: number) {
   }));
 }
 describe('Alpha local desktop UI', () => {
+  it('keeps an existing Detail metadata draft usable after the editor saves only the body', async () => {
+    const { api, user } = await captured();
+    const editor = await screen.findByTestId('markdown-editor');
+    await user.click(editor);
+    await user.paste('changed body');
+    await waitFor(() => expect(screen.getByText('Сохранено', { exact: true })).toBeTruthy());
+    const title = screen.getByLabelText('Название материала');
+    await user.clear(title);
+    await user.type(title, 'updated metadata title');
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    await waitFor(() => expect(api.items[0].metadata.title).toBe('updated metadata title'));
+    expect(api.items[0].revision).toBe(3);
+  });
+  it('prevents app close when the recovery draft cannot be persisted', async () => {
+    const { api, user } = await captured();
+    const editor = await screen.findByTestId('markdown-editor');
+    api.saveEditorRecoveryDraft = async () => { throw { code: 'storage', message: 'disk unavailable' }; };
+    await user.click(editor);
+    await user.paste('unsaved note');
+    await waitFor(() => expect(screen.getByText('Есть изменения', { exact: true })).toBeTruthy());
+    expect(await api.requestClose()).toBe(true);
+    await waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('Приложение остаётся открытым.'))).toBe(true));
+  });
   it('shows a suggested task with localized due date and selects high confidence by default', async () => {
     await captured([action()]);
     expect(screen.getByRole('region', { name: 'Предложенные действия' })).toBeTruthy();

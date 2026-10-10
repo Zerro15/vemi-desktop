@@ -1,0 +1,396 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { EditorDocumentDto, EditorRecoveryDraftDto } from '../../../bindings/types';
+import type { VemiApi } from './api';
+import { MarkdownCodeEditor } from './MarkdownCodeEditor';
+import { SafeMarkdownPreview } from './SafeMarkdownPreview';
+
+type Canonical = { body: string; revision: number; sourceToken: string };
+type Conflict = { current: Canonical; localBody: string; editSequence: number };
+type SaveState = 'loading' | 'saved' | 'dirty' | 'saving' | 'error' | 'conflict' | 'recovery' | 'recovery-required';
+
+function canonical(document: EditorDocumentDto): Canonical {
+  return { body: document.material.body, revision: document.material.revision, sourceToken: document.sourceToken };
+}
+function isErrorCode(error: unknown, code: string) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave }: {
+  id: string;
+  api: VemiApi;
+  registerFlush?: (flush: () => Promise<boolean>) => void;
+  onCanonicalSave?: (previousRevision: number, revision: number) => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [buffer, setBuffer] = useState('');
+  const [saveState, setSaveState] = useState<SaveState>('loading');
+  const [recovery, setRecovery] = useState<EditorRecoveryDraftDto | null>(null);
+  const [recoveryPrompt, setRecoveryPrompt] = useState(false);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [draftError, setDraftError] = useState(false);
+  const [smallScreen, setSmallScreen] = useState(false);
+  const [mode, setMode] = useState<'edit' | 'preview' | 'split'>('split');
+  const [mobileMode, setMobileMode] = useState<'edit' | 'preview'>('edit');
+  const [loadError, setLoadError] = useState(false);
+
+  const mounted = useRef(false);
+  const sequence = useRef(0);
+  const canonicalRef = useRef<Canonical | null>(null);
+  const draftBaseRef = useRef<Canonical | null>(null);
+  const bufferRef = useRef('');
+  const recoveryRef = useRef<EditorRecoveryDraftDto | null>(null);
+  const conflictRef = useRef<Conflict | null>(null);
+  const dirty = useRef(false);
+  const drafts = useRef(new Map<number, EditorRecoveryDraftDto>());
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCanonicalSaveRef = useRef(onCanonicalSave);
+  onCanonicalSaveRef.current = onCanonicalSave;
+
+  const showState = useCallback((state: SaveState) => { if (mounted.current) setSaveState(state); }, []);
+  const applyCanonical = useCallback((value: Canonical) => {
+    canonicalRef.current = value;
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+    void (async () => {
+      try {
+        const [document, savedDraft] = await Promise.all([
+          api.openEditorDocument(id),
+          api.getEditorRecoveryDraft(id),
+        ]);
+        if (!active) return;
+        const current = canonical(document);
+        applyCanonical(current);
+        draftBaseRef.current = current;
+        bufferRef.current = current.body;
+        setBuffer(current.body);
+        if (savedDraft) {
+          sequence.current = savedDraft.editSequence;
+          recoveryRef.current = savedDraft;
+          setRecovery(savedDraft);
+          setRecoveryPrompt(true);
+          draftBaseRef.current = {
+            body: current.body,
+            revision: savedDraft.baseRevision,
+            sourceToken: savedDraft.baseSourceToken,
+          };
+          drafts.current.set(savedDraft.editSequence, savedDraft);
+          const hasConflict = savedDraft.baseRevision !== current.revision || savedDraft.baseSourceToken !== current.sourceToken;
+          if (hasConflict) {
+            const nextConflict = { current, localBody: savedDraft.body, editSequence: savedDraft.editSequence };
+            conflictRef.current = nextConflict;
+            setConflict(nextConflict);
+            showState('conflict');
+          } else {
+            showState('recovery');
+          }
+        } else {
+          showState('saved');
+        }
+        setLoaded(true);
+      } catch {
+        if (!active) return;
+        setLoadError(true);
+        showState('error');
+      }
+    })();
+    return () => {
+      active = false;
+      mounted.current = false;
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      const current = canonicalRef.current;
+      const text = bufferRef.current;
+      const editSequence = sequence.current;
+      if (current && dirty.current) {
+        void api.saveEditorRecoveryDraft({
+          id, body: text, baseRevision: draftBaseRef.current?.revision ?? current.revision,
+          baseSourceToken: draftBaseRef.current?.sourceToken ?? current.sourceToken, editSequence,
+        }).catch(() => {});
+      }
+    };
+  }, [api, id, applyCanonical, showState]);
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 760px)');
+    const update = () => setSmallScreen(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+
+  const persistRecovery = useCallback(async (editSequence: number, body: string) => {
+    if (editSequence !== sequence.current) return null;
+    const base = draftBaseRef.current;
+    if (!base) return null;
+    try {
+      const saved = await api.saveEditorRecoveryDraft({
+        id, body, baseRevision: base.revision, baseSourceToken: base.sourceToken, editSequence,
+      });
+      drafts.current.set(editSequence, saved);
+      recoveryRef.current = saved;
+      if (mounted.current && editSequence === sequence.current) {
+        setRecovery(saved);
+        setDraftError(false);
+      }
+      return saved;
+    } catch {
+      if (mounted.current && editSequence === sequence.current) {
+        setDraftError(true);
+        showState('error');
+      }
+      return null;
+    }
+  }, [api, id, showState]);
+
+  const enqueue = useCallback((operation: () => Promise<void>) => {
+    const next = queue.current.then(operation, operation);
+    queue.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const removeDraft = useCallback(async (saved: EditorRecoveryDraftDto | null) => {
+    if (!saved) return;
+    try {
+      const deleted = await api.deleteEditorRecoveryDraft(id, saved.editSequence, saved.draftToken);
+      if (deleted) {
+        drafts.current.delete(saved.editSequence);
+        if (recoveryRef.current?.draftToken === saved.draftToken) {
+          recoveryRef.current = null;
+          if (mounted.current) setRecovery(null);
+        }
+      }
+    } catch {
+      if (mounted.current) setDraftError(true);
+    }
+  }, [api, id]);
+
+  const persistAndSave = useCallback(async (editSequence: number, body: string) => {
+    if (editSequence !== sequence.current || conflictRef.current) return;
+    showState('saving');
+    let draft = drafts.current.get(editSequence) ?? null;
+    if (!draft) draft = await persistRecovery(editSequence, body);
+    const base = canonicalRef.current;
+    if (!base || editSequence !== sequence.current || conflictRef.current) return;
+    try {
+      const saved = await api.saveEditorDocument({
+        id, body, expectedRevision: base.revision,
+        expectedSourceToken: base.sourceToken, editSequence,
+      });
+      applyCanonical({ body, revision: saved.revision, sourceToken: saved.sourceToken });
+      onCanonicalSaveRef.current?.(base.revision, saved.revision);
+      draftBaseRef.current = { body, revision: saved.revision, sourceToken: saved.sourceToken };
+      if (editSequence === sequence.current && body === bufferRef.current) {
+        dirty.current = false;
+        setDraftError(false);
+        showState('saved');
+        await removeDraft(draft);
+      } else if (mounted.current) {
+        showState('dirty');
+      }
+    } catch (error) {
+      if (isErrorCode(error, 'conflict') || isErrorCode(error, 'recovery_required')) {
+        try {
+          const latest = canonical(await api.openEditorDocument(id));
+          applyCanonical(latest);
+          if (latest.body === body && isErrorCode(error, 'recovery_required')) {
+            onCanonicalSaveRef.current?.(base.revision, latest.revision);
+            draftBaseRef.current = latest;
+            if (editSequence === sequence.current && body === bufferRef.current) {
+              dirty.current = false;
+              setDraftError(false);
+              showState('saved');
+              await removeDraft(draft);
+            } else if (mounted.current) {
+              showState('dirty');
+            }
+            return;
+          }
+          const nextConflict = { current: latest, localBody: bufferRef.current, editSequence: sequence.current };
+          conflictRef.current = nextConflict;
+          if (mounted.current) setConflict(nextConflict);
+          showState('conflict');
+        } catch {
+          showState(isErrorCode(error, 'recovery_required') ? 'recovery-required' : 'error');
+        }
+      } else {
+        showState('error');
+      }
+    }
+  }, [api, applyCanonical, id, persistRecovery, removeDraft, showState]);
+
+  const scheduleDraftAndSave = useCallback((editSequence: number, body: string) => {
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    draftTimer.current = setTimeout(() => {
+      void enqueue(() => persistRecovery(editSequence, body).then(() => {}));
+    }, 160);
+    saveTimer.current = setTimeout(() => {
+      void enqueue(() => persistAndSave(editSequence, body));
+    }, 500);
+  }, [enqueue, persistAndSave, persistRecovery]);
+
+  const changeBuffer = useCallback((value: string) => {
+    bufferRef.current = value;
+    setBuffer(value);
+    dirty.current = true;
+    const nextSequence = sequence.current + 1;
+    if (!Number.isSafeInteger(nextSequence) || nextSequence > 0xffff_ffff) {
+      showState('error');
+      return;
+    }
+    sequence.current = nextSequence;
+    showState(conflictRef.current ? 'conflict' : 'dirty');
+    scheduleDraftAndSave(nextSequence, value);
+  }, [scheduleDraftAndSave, showState]);
+
+  const flushRecovery = useCallback(async () => {
+    if (!dirty.current) return !draftError;
+    const text = bufferRef.current;
+    const editSequence = sequence.current;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    let result: EditorRecoveryDraftDto | null = null;
+    let saved = true;
+    await enqueue(async () => {
+      if (!dirty.current) return;
+      result = await persistRecovery(editSequence, text);
+      saved = result !== null;
+    });
+    return saved;
+  }, [draftError, enqueue, persistRecovery]);
+
+  useEffect(() => {
+    registerFlush?.(flushRecovery);
+    return () => registerFlush?.(async () => true);
+  }, [flushRecovery, registerFlush]);
+
+  const saveNow = useCallback(() => {
+    if (!dirty.current || conflictRef.current) return;
+    const editSequence = sequence.current;
+    const text = bufferRef.current;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    void enqueue(() => persistAndSave(editSequence, text));
+  }, [enqueue, persistAndSave]);
+
+  const clearDraftChoice = useCallback(async (saved: EditorRecoveryDraftDto | null) => {
+    await removeDraft(saved);
+    if (recoveryRef.current) return false;
+    setConflict(null);
+    conflictRef.current = null;
+    setRecoveryPrompt(false);
+    dirty.current = false;
+    showState('saved');
+    return true;
+  }, [removeDraft, showState]);
+
+  const restoreDraft = useCallback((saved: EditorRecoveryDraftDto | null) => {
+    if (!saved) return;
+    const current = canonicalRef.current;
+    if (!current) return;
+    const nextSequence = Math.max(sequence.current, saved.editSequence) + 1;
+    if (nextSequence > 0xffff_ffff) { showState('error'); return; }
+    if (conflictRef.current) {
+      conflictRef.current = null;
+      setConflict(null);
+    }
+    recoveryRef.current = saved;
+    setRecovery(saved);
+    setRecoveryPrompt(false);
+    setDraftError(false);
+    draftBaseRef.current = current;
+    sequence.current = nextSequence;
+    bufferRef.current = saved.body;
+    setBuffer(saved.body);
+    dirty.current = true;
+    showState('dirty');
+    scheduleDraftAndSave(nextSequence, saved.body);
+  }, [scheduleDraftAndSave, showState]);
+
+  const chooseCurrentVersion = useCallback(async () => {
+    const activeConflict = conflictRef.current;
+    if (!activeConflict) return;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    sequence.current = Math.max(sequence.current, activeConflict.editSequence) + 1;
+    bufferRef.current = activeConflict.current.body;
+    setBuffer(activeConflict.current.body);
+    applyCanonical(activeConflict.current);
+    draftBaseRef.current = activeConflict.current;
+    dirty.current = false;
+    conflictRef.current = null;
+    setConflict(null);
+    await clearDraftChoice(recoveryRef.current);
+  }, [applyCanonical, clearDraftChoice]);
+
+  const useLocalVersion = useCallback(() => {
+    const activeConflict = conflictRef.current;
+    if (!activeConflict) return;
+    applyCanonical(activeConflict.current);
+    draftBaseRef.current = activeConflict.current;
+    conflictRef.current = null;
+    setConflict(null);
+    const nextSequence = Math.max(sequence.current, activeConflict.editSequence) + 1;
+    sequence.current = nextSequence;
+    bufferRef.current = activeConflict.localBody;
+    setBuffer(activeConflict.localBody);
+    dirty.current = true;
+    setRecoveryPrompt(false);
+    showState('dirty');
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    void enqueue(() => persistAndSave(nextSequence, activeConflict.localBody));
+  }, [applyCanonical, enqueue, persistAndSave, showState]);
+
+  const stateLabel = {
+    loading: 'Загружается', saved: 'Сохранено', dirty: 'Есть изменения', saving: 'Сохраняется',
+    error: 'Ошибка сохранения', conflict: 'Конфликт версий', recovery: 'Найден черновик восстановления',
+    'recovery-required': 'Требуется восстановление',
+  }[saveState];
+
+  if (loadError) return <section className="note-editor" aria-label="Редактор заметки"><p role="alert">Не удалось открыть Markdown-документ. Ваш материал не изменён.</p></section>;
+  const recovered = recovery;
+  return <section className="note-editor" aria-label="Редактор заметки">
+    <div className="note-editor-toolbar">
+      <h3>Заметка</h3>
+      <div className="note-editor-status" role="status" aria-live="polite">{stateLabel}</div>
+      <div className="note-editor-controls" aria-label="Режим Markdown">
+        <button type="button" aria-pressed={mobileMode === 'edit'} onClick={() => { setMode('edit'); setMobileMode('edit'); }}>Редактировать</button>
+        <button type="button" aria-pressed={mobileMode === 'preview'} onClick={() => { setMode('preview'); setMobileMode('preview'); }}>Предпросмотр</button>
+        {!smallScreen && <button type="button" aria-pressed={mode === 'split'} onClick={() => setMode('split')}>Разделить</button>}
+        <button type="button" onClick={saveNow} disabled={!loaded || !dirty.current || !!conflict}>Сохранить · Ctrl+S</button>
+      </div>
+    </div>
+    {draftError && <p className="error" role="alert">Черновик восстановления не удалось записать. Текст остаётся в редакторе; сохранение заметки будет повторено.</p>}
+    {saveState === 'recovery-required' && <p className="error" role="alert">Состояние сохранения не удалось проверить. Локальный черновик сохранён; не повторяйте запись до перечитывания материала.</p>}
+    {recoveryPrompt && recovered && !conflict && <div className="notice" role="alert">
+      <p>Найден локальный черновик от {new Date(recovered.modifiedAt).toLocaleString()}. Он ещё не применён к заметке.</p>
+      <button type="button" onClick={() => restoreDraft(recovered)}>Восстановить черновик</button>
+      <button type="button" onClick={() => void clearDraftChoice(recovered)}>Оставить сохранённую версию</button>
+    </div>}
+    {conflict && <div className="editor-conflict" role="alert" aria-label="Конфликт версий">
+      <h4>Сохранённая заметка изменилась</h4>
+      <p>Сравните обе версии. Выбор локального текста явно заменит текущую версию после новой CAS-проверки.</p>
+      <div className="editor-conflict-versions">
+        <div><strong>Сейчас сохранено</strong><pre>{conflict.current.body}</pre></div>
+        <div><strong>Ваш черновик</strong><pre>{conflict.localBody}</pre></div>
+      </div>
+      <button type="button" onClick={() => void chooseCurrentVersion()}>Оставить текущую версию</button>
+      <button type="button" className="primary" onClick={useLocalVersion}>Подтвердить и использовать локальные изменения</button>
+    </div>}
+    <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
+      <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
+        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} readOnly={!loaded || recoveryPrompt || !!loadError} />
+      </div>
+      <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
+        <SafeMarkdownPreview source={buffer} api={api} />
+      </div>
+    </div>
+    {draftError && <p className="hint">Не закрывайте карточку, пока не скопируете текст или не появится «Сохранено».</p>}
+  </section>;
+}

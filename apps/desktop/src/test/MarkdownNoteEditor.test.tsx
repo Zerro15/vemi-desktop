@@ -1,0 +1,125 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { EditorRecoveryDraftDto, MaterialDto } from '../../../../bindings/types';
+import type { VemiApi } from '../api';
+import { MarkdownNoteEditor } from '../MarkdownNoteEditor';
+
+const id = '00000000-0000-7000-8000-000000000001';
+function fixture(): MaterialDto {
+  return {
+    id, kind: 'text', revision: 1, createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z', deletedAt: null,
+    metadata: { title: 'Test note', category: '', project: '', tags: [] }, body: 'initial body', pdfTextStatus: 'not_applicable',
+    url: null, originalRef: null, originalName: null,
+    analysis: { provider: 'noop', summary: '', suggestedMetadata: null, entities: [], relations: [], suggestedActions: [] },
+    confirmed: null, actions: [], policy: { syncAllowed: false, cloudAiAllowed: false }, syncState: 'local', remoteEtag: null,
+  };
+}
+function setup(overrides: { body?: string; draft?: EditorRecoveryDraftDto | null } = {}) {
+  const material = fixture();
+  if (overrides.body !== undefined) material.body = overrides.body;
+  const drafts = new Map<string, EditorRecoveryDraftDto>();
+  if (overrides.draft) drafts.set(id, overrides.draft);
+  const api = {
+    openEditorDocument: vi.fn(async () => ({ material, sourceToken: `${material.revision}`.padStart(64, '0'), sourceDocumentFormat: 1 })),
+    getEditorRecoveryDraft: vi.fn(async () => drafts.get(id) ?? null),
+    saveEditorRecoveryDraft: vi.fn(async (r: { id: string; body: string; baseRevision: number; baseSourceToken: string; editSequence: number }) => {
+      const saved: EditorRecoveryDraftDto = { materialId: r.id, body: r.body, baseRevision: r.baseRevision, baseSourceToken: r.baseSourceToken, editSequence: r.editSequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${r.editSequence}`.padStart(64, '0') };
+      drafts.set(id, saved); return saved;
+    }),
+    deleteEditorRecoveryDraft: vi.fn(async (_id: string, sequence: number, token: string) => {
+      const current = drafts.get(id); if (current?.editSequence !== sequence || current.draftToken !== token) return false;
+      drafts.delete(id); return true;
+    }),
+    saveEditorDocument: vi.fn(async (r: { body: string; editSequence: number }) => {
+      material.body = r.body; material.revision++;
+      return { id, revision: material.revision, sourceToken: `${material.revision}`.padStart(64, '0'), editSequence: r.editSequence, sourceDocumentFormat: 1 };
+    }),
+    openExternal: vi.fn(async () => {}),
+  } as unknown as VemiApi;
+  return { api, material, drafts };
+}
+function recovery(body: string, revision = 1, token = '1'.padStart(64, '0'), sequence = 4): EditorRecoveryDraftDto {
+  return { materialId: id, body, baseRevision: revision, baseSourceToken: token, editSequence: sequence, modifiedAt: '2026-10-10T00:00:01Z', draftToken: `${sequence}`.padStart(64, '0') };
+}
+
+describe('Markdown note editor autosave and recovery', () => {
+  it('writes a recovery generation before canonical save and keeps current input', async () => {
+    const { api } = setup({ body: '' });
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('# Новая заметка 📝\nвторая строка');
+    await waitFor(() => expect(api.saveEditorDocument).toHaveBeenCalled(), { timeout: 2500 });
+    const recoveryCalls = (api.saveEditorRecoveryDraft as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder;
+    const canonicalCalls = (api.saveEditorDocument as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder;
+    expect(recoveryCalls[0]).toBeLessThan(canonicalCalls[0]);
+    expect(api.saveEditorDocument).toHaveBeenLastCalledWith(expect.objectContaining({ body: '# Новая заметка 📝\nвторая строка', expectedRevision: 1, editSequence: expect.any(Number) }));
+    await screen.findByText('Сохранено');
+    expect(api.deleteEditorRecoveryDraft).toHaveBeenCalledOnce();
+  });
+
+  it('serializes canonical saves and does not let an older acknowledgement replace newer text', async () => {
+    const { api, material } = setup({ body: '' });
+    const pending: Array<{ request: { body: string; editSequence: number }; resolve: (value: { id: string; revision: number; sourceToken: string; editSequence: number; sourceDocumentFormat: number }) => void }> = [];
+    api.saveEditorDocument = vi.fn((request: { body: string; editSequence: number }) => new Promise(resolve => pending.push({ request, resolve }))) as never;
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('first generation');
+    await waitFor(() => expect(pending).toHaveLength(1), { timeout: 2500 });
+    await user.paste(' + newer generation');
+    pending[0].resolve({ id, revision: 2, sourceToken: '2'.padStart(64, '0'), editSequence: pending[0].request.editSequence, sourceDocumentFormat: 1 });
+    material.revision = 2;
+    await waitFor(() => expect(pending).toHaveLength(2), { timeout: 2500 });
+    expect(pending[1].request.body).toBe('first generation + newer generation');
+    expect(pending[1].request.editSequence).toBeGreaterThan(pending[0].request.editSequence);
+    expect(editor.textContent).toContain('first generation + newer generation');
+    expect(pending[1].request.body).toContain('first generation + newer generation');
+    pending[1].resolve({ id, revision: 3, sourceToken: '3'.padStart(64, '0'), editSequence: pending[1].request.editSequence, sourceDocumentFormat: 1 });
+    await screen.findByText('Сохранено');
+  });
+
+  it('offers an explicit restore after restart and never restores a stale draft silently', async () => {
+    const draft = recovery('unsaved note');
+    const { api } = setup({ draft });
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    expect((await screen.findByText(/Найден локальный черновик/)).textContent).toContain('Найден локальный черновик');
+    expect(api.saveEditorDocument).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Восстановить черновик' }));
+    await waitFor(() => expect(api.saveEditorDocument).toHaveBeenCalledWith(expect.objectContaining({ body: 'unsaved note' })) , { timeout: 2500 });
+
+    const stale = recovery('other unsaved note', 1, 'f'.repeat(64));
+    const second = setup({ body: 'new canonical', draft: stale });
+    render(<MarkdownNoteEditor id={id} api={second.api} />);
+    expect(await screen.findByRole('alert', { name: 'Конфликт версий' })).toBeTruthy();
+    expect(screen.getAllByText('new canonical').length).toBeGreaterThan(0);
+    expect(screen.getByText('other unsaved note')).toBeTruthy();
+    expect(second.api.saveEditorDocument).not.toHaveBeenCalled();
+  });
+
+  it('uses the current canonical version only after an explicit conflict choice', async () => {
+    const draft = recovery('stale local', 1, 'f'.repeat(64));
+    const { api, drafts } = setup({ body: 'latest server-free local', draft });
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    await user.click(await screen.findByRole('button', { name: 'Оставить текущую версию' }));
+    await waitFor(() => expect(api.deleteEditorRecoveryDraft).toHaveBeenCalled());
+    expect(api.saveEditorDocument).not.toHaveBeenCalled();
+    expect(drafts.size).toBe(0);
+  });
+
+  it('keeps the same CodeMirror session when switching edit and preview modes', async () => {
+    const { api } = setup();
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    expect(editor.isConnected).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Редактировать' }));
+    expect(screen.getByRole('textbox', { name: 'Редактор Markdown' })).toBe(editor);
+  });
+});

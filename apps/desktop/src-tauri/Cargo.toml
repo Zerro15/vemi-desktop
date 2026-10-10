@@ -17,6 +17,7 @@ vemi-runtime = { path = "../../../rust/crates/vemi-runtime" }
 vemi-contract = { path = "../../../rust/crates/vemi-contract" }
 vemi-storage = { path = "../../../rust/crates/vemi-storage" }
 rfd = "0.15"
+tauri-plugin-opener = "2.7.0"
 
 [features]
 default = ["custom-protocol"]

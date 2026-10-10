@@ -38,9 +38,17 @@ export function App({ api }: { api: VemiApi }) {
   const [storageError, setStorageError] = useState('');
   const generation = useRef(0);
   const opening = useRef(0);
+  const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
+  const registerEditorFlush = useCallback((flush: () => Promise<boolean>) => { editorFlush.current = flush; }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
-    opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+    void (async () => {
+      if (editorFlush.current && !(await editorFlush.current())) {
+        setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
+        return;
+      }
+      opening.current++; setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+    })();
   }, []);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
@@ -58,10 +66,31 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
-      if (e.key === 'Escape') { opening.current++; setSelected(null); }
+      if (e.key === 'Escape' && selected) {
+        e.preventDefault();
+        void (async () => {
+          if (editorFlush.current && !(await editorFlush.current())) {
+            setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
+            return;
+          }
+          opening.current++; setSelected(null);
+        })();
+      }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [navigate]);
+  }, [navigate, selected]);
+  useEffect(() => {
+    let active = true;
+    let remove: (() => void) | undefined;
+    void api.onCloseRequested(async () => {
+      if (!active) return true;
+      if (!editorFlush.current || await editorFlush.current()) return true;
+      setError({ code: 'storage', message: 'Черновик заметки не сохранён. Приложение остаётся открытым.' });
+      return false;
+    }).then(unlisten => { if (active) remove = unlisten; else unlisten(); })
+      .catch(e => { if (active) setError(localError(e)); });
+    return () => { active = false; remove?.(); };
+  }, [api]);
   useEffect(() => {
     let active = true;
     void api.status().then(s => { if (active && s.contractVersion !== 1) setError({ code: 'invalid', message: 'Обновите приложение: версия данных не поддерживается.' }); }).catch(e => { if (active) setError(localError(e)); });
@@ -70,11 +99,16 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     let active = true;
     let remove: (() => void)[] = [];
-    void api.subscribe(() => { if (active) void refresh(); }, e => { if (active) setError(localError(e)); })
+    void api.subscribe(() => {
+      if (!active) return;
+      void refresh();
+      const id = selected?.id;
+      if (id) void api.getMaterial(id).then(material => { if (active) setSelected(material); }).catch(e => { if (active) setError(localError(e)); });
+    }, e => { if (active) setError(localError(e)); })
       .then(fns => { if (active) remove = fns; else fns.forEach(fn => fn()); })
       .catch(e => { if (active) setError(localError(e)); });
     return () => { active = false; remove.forEach(fn => fn()); };
-  }, [api, refresh]);
+  }, [api, refresh, selected?.id]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
     setBusy(true); setError(null); setNotice('');
     const current = ++opening.current;
@@ -89,6 +123,10 @@ export function App({ api }: { api: VemiApi }) {
     finally { setBusy(false); }
   }
   async function open(id: string) {
+    if (selected && selected.id !== id && editorFlush.current && !(await editorFlush.current())) {
+      setError({ code: 'storage', message: 'Черновик заметки не сохранён. Текущая карточка остаётся открытой.' });
+      return;
+    }
     const current = ++opening.current;
     setError(null);
     try { const m = await api.getMaterial(id); if (current === opening.current) setSelected(m); } catch (e) { if (current === opening.current) setError(localError(e)); }
@@ -146,6 +184,8 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>}
     </main>
-    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected} close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected}
+      registerEditorFlush={registerEditorFlush}
+      close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }

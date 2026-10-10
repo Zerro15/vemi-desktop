@@ -182,6 +182,7 @@ async fn vemi_command(
 }
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let root = app.path().app_local_data_dir()?.join("vault");
             // Debug-only test isolation. Production builds always use the app-owned vault.
