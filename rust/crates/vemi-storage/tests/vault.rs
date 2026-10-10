@@ -298,6 +298,32 @@ fn task_state_and_due_roundtrip_restart_and_rebuild_without_changing_other_actio
     assert_eq!(reopened.actions[0].status, TaskStatus::Open);
 }
 #[test]
+fn list_tasks_filters_large_vault_with_many_materials_without_tasks() {
+    let (_d, v) = vault();
+    for index in 0..256 {
+        v.capture_text(
+            meta(&format!("No task {index}")),
+            "large source payload ".repeat(512),
+        )
+        .unwrap();
+    }
+    let older_task = v.create_task("Older task".into(), None).unwrap();
+    let newer_task = v.create_task("Newer task".into(), None).unwrap();
+
+    let tasks = v.list_tasks().unwrap();
+    assert_eq!(
+        tasks.iter().map(|material| material.id).collect::<Vec<_>>(),
+        vec![newer_task.id, older_task.id]
+    );
+    assert!(tasks.iter().all(|material| {
+        material.confirmed.is_some()
+            && material
+                .actions
+                .iter()
+                .any(|action| action.kind == ActionKind::Task)
+    }));
+}
+#[test]
 fn soft_delete_retains_sources_and_hides_search() {
     let (d, v) = vault();
     let m = v.capture_text(meta("Delete"), "needle".into()).unwrap();

@@ -707,7 +707,15 @@ impl Vault {
         inner.refresh()?;
         let conn = inner.db.lock();
         let mut stmt = conn
-            .prepare("SELECT snapshot FROM materials WHERE deleted_at IS NULL ORDER BY id DESC")
+            .prepare(
+                "SELECT m.snapshot FROM materials m
+                 WHERE m.deleted_at IS NULL AND m.confirmed=1
+                   AND EXISTS (
+                       SELECT 1 FROM json_each(m.snapshot, '$.actions') AS action
+                       WHERE json_extract(action.value, '$.kind')='task'
+                   )
+                 ORDER BY m.id DESC",
+            )
             .map_err(sql_error)?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -716,14 +724,7 @@ impl Vault {
         for row in rows {
             let material: Material =
                 serde_json::from_str(&row.map_err(sql_error)?).map_err(|_| DomainError::Corrupt)?;
-            if material.confirmed.is_some()
-                && material
-                    .actions
-                    .iter()
-                    .any(|action| action.kind == vemi_core::model::ActionKind::Task)
-            {
-                materials.push(material);
-            }
+            materials.push(material);
         }
         Ok(materials)
     }
