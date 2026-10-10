@@ -228,7 +228,7 @@ describe('Markdown note editor autosave and recovery', () => {
     expect(editor.textContent).not.toContain('late edit');
     await act(async () => { finishDelete(); });
     await screen.findByText('Сохранено');
-    expect(editor.textContent).toContain('canonical body');
+    expect(screen.getByRole('textbox', { name: 'Редактор Markdown' }).textContent).toContain('canonical body');
   });
 
   it('serializes conflict discard behind an in-flight recovery write', async () => {
@@ -262,7 +262,7 @@ describe('Markdown note editor autosave and recovery', () => {
 
     await screen.findByText('Сохранено');
     expect(drafts.size).toBe(0);
-    expect(editor.textContent).toContain('canonical body');
+    expect(screen.getByRole('textbox', { name: 'Редактор Markdown' }).textContent).toContain('canonical body');
   });
 
   it('re-reads canonical Markdown before discarding a conflict draft', async () => {
@@ -279,8 +279,9 @@ describe('Markdown note editor autosave and recovery', () => {
     await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
 
     await screen.findByText('Сохранено');
-    expect(editor.textContent).toContain('newer external version');
-    expect(editor.textContent).not.toContain('first external version');
+    const refreshedEditor = screen.getByRole('textbox', { name: 'Редактор Markdown' });
+    expect(refreshedEditor.textContent).toContain('newer external version');
+    expect(refreshedEditor.textContent).not.toContain('first external version');
   });
 
   it('retains the recovery draft if canonical re-read fails during conflict discard', async () => {

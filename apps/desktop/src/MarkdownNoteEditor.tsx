@@ -40,6 +40,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   const [loadError, setLoadError] = useState(false);
   const [resolutionInProgress, setResolutionInProgress] = useState(false);
   const [resolutionError, setResolutionError] = useState(false);
+  const [editorGeneration, setEditorGeneration] = useState(0);
 
   const mounted = useRef(false);
   const sequence = useRef(0);
@@ -334,6 +335,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
       if (bufferRef.current !== fresh.body) {
         bufferRef.current = fresh.body;
         setBuffer(fresh.body);
+        setEditorGeneration(generation => generation + 1);
       }
       if (previous && fresh.revision !== previous.revision) onCanonicalSaveRef.current?.(previous.revision, fresh.revision);
       showState('saved');
@@ -397,6 +399,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
         draftBaseRef.current = current;
         bufferRef.current = current.body;
         setBuffer(current.body);
+        setEditorGeneration(generation => generation + 1);
         recoveryRef.current = null;
         drafts.current.clear();
         setRecovery(null);
@@ -509,7 +512,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     </div>}
     <div className={`note-editor-panes mode-${mode}${smallScreen ? ' narrow' : ''}`}>
       <div className="note-editor-pane editor-pane" hidden={smallScreen && mobileMode !== 'edit'}>
-        <MarkdownCodeEditor value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || resolutionInProgress || !!loadError || readOnly} />
+        <MarkdownCodeEditor key={editorGeneration} value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || resolutionInProgress || !!loadError || readOnly} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
         <SafeMarkdownPreview source={buffer} api={api} />

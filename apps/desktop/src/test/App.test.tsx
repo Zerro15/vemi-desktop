@@ -108,8 +108,12 @@ describe('Alpha local desktop UI', () => {
 
     await waitFor(() => expect(deleteRecovery).toHaveBeenCalledWith(materialId, expect.any(Number), expect.any(String)));
     expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
-    await waitFor(() => expect(editor.textContent).toBe('offline needle'));
+    await waitFor(() => expect(screen.getByTestId('markdown-editor').textContent).toBe('offline needle'));
     expect(api.recovery.has(materialId)).toBe(false);
+    const resetEditor = screen.getByTestId('markdown-editor');
+    await user.click(resetEditor);
+    await user.keyboard('{Control>}z{/Control}');
+    expect(resetEditor.textContent).toBe('offline needle');
     await new Promise(resolve => setTimeout(resolve, 600));
     expect(saveBody).not.toHaveBeenCalled();
     expect(api.items[0].body).toBe('offline needle');
