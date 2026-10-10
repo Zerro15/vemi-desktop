@@ -1,12 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
-import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage } from '../../../../bindings/types';
+import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage, TaskItemDto, TaskMutationRequest, CreateTaskRequest } from '../../../../bindings/types';
 const materialId = '00000000-0000-7000-8000-000000000001';
 function action(overrides: Partial<ActionDto> = {}): ActionDto {
-  return { id: 'action-1', materialId, kind: 'task', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
+  return { id: 'action-1', materialId, kind: 'task', status: 'open', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
     confidence: 90, evidence: 'скинь отчёт до пятницы', ...overrides };
 }
 function fixture(r: CaptureTextRequest, id = materialId): MaterialDto {
@@ -29,14 +29,31 @@ class FakeApi implements VemiApi {
   async listMaterials(r: ListRequest): Promise<MaterialPage> { return { items: this.items.filter(m => !m.deletedAt && (!r.memoryOnly || m.confirmed) && (!r.inboxOnly || !m.confirmed)), nextOffset: null }; }
   async updateMaterial(r: UpdateRequest) { const m = await this.getMaterial(r.id); m.metadata = r.metadata; m.revision++; return { ...m }; }
   async deleteMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.deletedAt = '2026-10-02T00:00:01Z'; return { ...m }; }
-  async confirmMaterial(r: ConfirmRequest) { const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r)); m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' }; const previous = m.actions; const retained = new Set<string>(); m.actions = r.actions.map((a, index) => { const match = previous.find(old => !retained.has(old.id) && old.kind === a.kind && old.title === a.title && old.due === (a.due ?? null) && old.start === (a.start ?? null) && old.end === (a.end ?? null)); if (match) retained.add(match.id); return { id: match?.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind, title: a.title, due: a.due ?? null, start: a.start ?? null, end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' }; }); m.revision++; return { ...m }; }
+  async confirmMaterial(r: ConfirmRequest) {
+    const m = await this.getMaterial(r.id); this.confirmRequests.push(structuredClone(r));
+    m.metadata = r.metadata; m.confirmed = { text: r.text, metadata: r.metadata, confirmedAt: '2026-10-02T00:00:01Z' };
+    const previous = m.actions; const retained = new Set<string>();
+    m.actions = r.actions.map((a, index) => {
+      const match = previous.find(old => !retained.has(old.id) && old.kind === a.kind && (a.id
+        ? old.id === a.id
+        : old.title === a.title && old.due === (a.due ?? null) && old.start === (a.start ?? null) && old.end === (a.end ?? null)));
+      if (match) retained.add(match.id);
+      return { id: match?.id ?? `confirmed-${index + 1}`, materialId: m.id, kind: a.kind,
+        status: match?.status ?? 'open', title: a.title, due: a.due ?? null, start: a.start ?? null,
+        end: a.end ?? null, confidence: a.confidence ?? 0, evidence: a.evidence ?? '' };
+    });
+    m.revision++; return { ...m };
+  }
   async reanalyzeMaterial(r: MutationRequest) { const m = await this.getMaterial(r.id); m.analysis.provider = 'noop: no model'; m.revision++; return { ...m }; }
   async searchMaterials(r: SearchRequest) { return { items: this.items.filter(m => !m.deletedAt && m.body.includes(r.query)), nextOffset: null }; }
+  async listTasks(): Promise<TaskItemDto[]> { return this.items.filter(m => !m.deletedAt && m.confirmed).flatMap(m => m.actions.filter(a => a.kind === 'task').map(action => ({ action, source: { materialId: m.id, title: m.metadata.title, project: m.metadata.project, tags: m.metadata.tags, revision: m.revision } }))); }
+  async mutateTask(r: TaskMutationRequest) { const m = await this.getMaterial(r.materialId); if (m.revision !== r.expectedRevision) throw { code: 'conflict', message: 'stale' }; const action = m.actions.find(a => a.id === r.actionId)!; if (r.status) action.status = r.status; if (r.due !== undefined && r.due !== null) action.due = r.due || null; m.revision++; return { ...m }; }
+  async createTask(r: CreateTaskRequest) { const m = fixture({ metadata: { title: r.title, category: '', project: '', tags: [] }, body: r.title }); m.confirmed = { text: r.title, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: `manual-${this.items.length}`, materialId: m.id, title: r.title, due: r.due ?? null })]; this.items.push(m); return { ...m }; }
   async getStoragePolicy(id: string) { const m = await this.getMaterial(id); return { id, revision: m.revision, policy: m.policy }; }
   async setStoragePolicy(r: PolicyRequest) { const m = await this.getMaterial(r.id); m.policy = r.policy; m.revision++; return { ...m }; }
   async requestAiProcessing(r: AiRequest) { return this.reanalyzeMaterial(r); }
   async inspectOriginal() { return { name: 'fixture.txt', sizeBytes: 16, preview: 'original fixture' }; }
-  async status() { return { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
+  async status() { return { contractVersion: 2, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
   async subscribe(changed: () => void) { this.changed = changed; return [this.removed]; }
 }
 async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []) {
@@ -53,6 +70,222 @@ function existingActions(count: number) {
   }));
 }
 describe('Alpha local desktop UI', () => {
+  it('shows overdue, today, upcoming, undated, and completed tasks from confirmed source materials', async () => {
+    const api = new FakeApi(); const user = userEvent.setup();
+    const day = (offset: number) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const fixtures: Array<[string, string | null, 'open' | 'done']> = [
+      ['Overdue', day(-1), 'open'], ['Today task', day(0), 'open'], ['Upcoming', day(1), 'open'],
+      ['No date', null, 'open'], ['Completed', day(1), 'done'],
+    ];
+    for (const [index, [title, due, status]] of fixtures.entries()) {
+      const m = fixture({ metadata: { title: `Source ${index}`, category: '', project: 'Work', tags: ['alpha'] }, body: title });
+      m.id = `00000000-0000-7000-8000-${String(index + 2).padStart(12, '0')}`;
+      m.confirmed = { text: title, metadata: m.metadata, confirmedAt: m.createdAt };
+      m.actions = [action({ id: `task-${index}`, materialId: m.id, title, due, status }),
+        ...(index === 0 ? [action({ id: 'hidden-event', materialId: m.id, kind: 'event', title: 'Hidden event' }),
+          action({ id: 'hidden-note', materialId: m.id, kind: 'note', title: 'Hidden note' })] : [])]; api.items.push(m);
+    }
+    render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByRole('heading', { name: 'Просрочено' })).toBeTruthy();
+    expect(screen.getByText('Overdue')).toBeTruthy(); expect(screen.getByText('Today task')).toBeTruthy();
+    expect(screen.getByText('Upcoming')).toBeTruthy(); expect(screen.getByText('No date')).toBeTruthy();
+    expect(screen.getByText('Completed')).toBeTruthy(); expect(screen.getAllByRole('button', { name: /^Source/ })).toHaveLength(5);
+    expect(screen.getAllByText(/Work · #alpha/)).toHaveLength(5);
+    expect(screen.queryByText('Hidden event')).toBeNull(); expect(screen.queryByText('Hidden note')).toBeNull();
+  });
+  it('persists complete and reopen through the task mutation API', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Finish report' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: 'persisted', materialId: m.id, title: 'Finish report', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const checkbox = await screen.findByRole('checkbox', { name: 'Выполнить задачу' }); await user.click(checkbox);
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' }); expect(m.actions[0].status).toBe('done');
+    await user.click(screen.getByRole('checkbox', { name: 'Вернуть задачу' }));
+    await screen.findByRole('checkbox', { name: 'Выполнить задачу' }); expect(m.actions[0].status).toBe('open');
+  });
+  it('reschedules, clears due, and opens the source Material', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source title', category: '', project: '', tags: [] }, body: 'Write draft' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt }; m.actions = [action({ id: 'resched', materialId: m.id, title: 'Write draft', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const card = await screen.findByText('Write draft').then(node => node.closest('article')!);
+    await user.click(within(card).getByRole('button', { name: 'Завтра' }));
+    await waitFor(() => expect(m.actions[0].due).toMatch(/^\d{4}-\d{2}-\d{2}$/));
+    await user.click(await screen.findByRole('button', { name: 'Без даты' })); await waitFor(() => expect(m.actions[0].due).toBeNull());
+    await user.click(await screen.findByRole('button', { name: 'Source title' }));
+    expect(await screen.findByRole('complementary', { name: 'Материал' })).toBeTruthy();
+  });
+  it('refreshes task source metadata and revision after editing its Material', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Old source', category: '', project: 'Old project', tags: ['old'] }, body: 'Edit task' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'source-edit', materialId: m.id, title: 'Edit task', due: null })]; api.items.push(m);
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Old source' }));
+    await user.clear(screen.getByLabelText('Название материала')); await user.type(screen.getByLabelText('Название материала'), 'New source');
+    await user.clear(screen.getByLabelText('Проект')); await user.type(screen.getByLabelText('Проект'), 'New project');
+    await user.clear(screen.getByLabelText('Теги через запятую')); await user.type(screen.getByLabelText('Теги через запятую'), 'new');
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    expect(await screen.findByRole('button', { name: 'New source' })).toBeTruthy();
+    expect(screen.getByText(/New project · #new/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(m.revision).toBe(3); expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('keeps task controls disabled until the post-mutation reload supplies a fresh revision', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Two changes' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'two-changes', materialId: m.id, title: 'Two changes', due: null })]; api.items.push(m);
+    const list = api.listTasks.bind(api); let delay = false; let release: (() => void) | undefined;
+    const listSpy = vi.spyOn(api, 'listTasks').mockImplementation(async () => {
+      if (delay) await new Promise<void>(resolve => { release = resolve; });
+      return list();
+    });
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const card = (await screen.findByText('Two changes')).closest('article')!;
+    delay = true; await user.click(within(card).getByRole('button', { name: 'Завтра' }));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    const todayButton = within(card).getByRole('button', { name: 'Сегодня' }) as HTMLButtonElement;
+    expect(todayButton.disabled).toBe(true);
+    fireEvent.click(todayButton); expect(mutateSpy).toHaveBeenCalledTimes(1);
+    delay = false; release?.();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Сегодня' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Сегодня' }));
+    await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('keeps task mutations locked while its source Detail is open', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Open source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'open-source-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Source' }));
+    expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
+    const checkbox = screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox); expect(mutateSpy).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+  });
+  it('locks task mutations while the source Material is still opening', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Opening source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'opening-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const get = api.getMaterial.bind(api); let release: (() => void) | undefined;
+    vi.spyOn(api, 'getMaterial').mockImplementation(async id => {
+      await new Promise<void>(resolve => { release = resolve; }); return get(id);
+    });
+    const mutateSpy = vi.spyOn(api, 'mutateTask');
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('button', { name: 'Source' }));
+    const checkbox = screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox); expect(mutateSpy).not.toHaveBeenCalled();
+    release?.();
+    await screen.findByRole('complementary', { name: 'Материал' });
+    expect(m.revision).toBe(1);
+    expect((screen.getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(true);
+  });
+  it('locks sibling cards sharing a Material before the first mutation returns', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Shared source' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'first', materialId: m.id, title: 'First task', due: null }),
+      action({ id: 'second', materialId: m.id, title: 'Second task', due: null })]; api.items.push(m);
+    const mutate = api.mutateTask.bind(api); let release: (() => void) | undefined;
+    const mutateSpy = vi.spyOn(api, 'mutateTask').mockImplementation(async request => {
+      if (request.actionId === 'first') await new Promise<void>(resolve => { release = resolve; });
+      return mutate(request);
+    });
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    const first = (await screen.findByText('First task')).closest('article')!;
+    const second = screen.getByText('Second task').closest('article')!;
+    await user.click(within(first).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect((within(second).getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(second).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    release?.();
+    await waitFor(() => expect((within(second).getByRole('checkbox', { name: 'Выполнить задачу' }) as HTMLInputElement).disabled).toBe(false));
+    await user.click(within(second).getByRole('checkbox', { name: 'Выполнить задачу' }));
+    await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('keeps Tasks mounted during a pending mutation and reload', async () => {
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Navigate' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'navigate-task', materialId: m.id, title: 'Task', due: null })]; api.items.push(m);
+    const mutate = api.mutateTask.bind(api); let release: (() => void) | undefined;
+    vi.spyOn(api, 'mutateTask').mockImplementation(async request => {
+      await new Promise<void>(resolve => { release = resolve; }); return mutate(request);
+    });
+    const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Выполнить задачу' }));
+    expect((screen.getByRole('button', { name: 'Поиск' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });
+    expect(screen.getByRole('heading', { name: 'Задачи', level: 1 })).toBeTruthy();
+    release?.();
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Поиск' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Поиск' }));
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    await screen.findByRole('checkbox', { name: 'Вернуть задачу' });
+    expect(screen.queryByText('stale')).toBeNull();
+  });
+  it('regroups tasks at local midnight and after waking on a later day', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 9, 8, 23, 59, 58));
+    const api = new FakeApi(); const m = fixture({ metadata: { title: 'Source', category: '', project: '', tags: [] }, body: 'Dates' });
+    m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+    m.actions = [action({ id: 'due-now', title: 'Due now', due: '2026-10-08' }),
+      action({ id: 'due-later', title: 'Due later', due: '2026-10-10' })]; api.items.push(m);
+    const rendered = render(<App api={api} />);
+    try {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Задачи' })); await Promise.resolve(); });
+      expect(within(screen.getByRole('heading', { name: 'Сегодня' }).closest('section')!).getByText('Due now')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+      expect(within(screen.getByRole('heading', { name: 'Просрочено' }).closest('section')!).getByText('Due now')).toBeTruthy();
+      expect(within(screen.getByRole('heading', { name: 'Предстоящие' }).closest('section')!).getByText('Due later')).toBeTruthy();
+      vi.setSystemTime(new Date(2026, 9, 11, 9));
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(within(screen.getByRole('heading', { name: 'Просрочено' }).closest('section')!).getByText('Due later')).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'Предстоящие' })).toBeNull();
+    } finally { rendered.unmount(); vi.useRealTimers(); }
+  });
+  it('creates a source Material and confirmed task from the Tasks screen', async () => {
+    const api = new FakeApi(); const user = userEvent.setup(); render(<App api={api} />);
+    await user.click(screen.getByRole('button', { name: 'Задачи' })); await screen.findByText('Задач пока нет');
+    await user.type(screen.getByLabelText('Название задачи'), 'Manual task');
+    await user.click(screen.getByRole('button', { name: 'Создать задачу' }));
+    expect(await screen.findAllByText('Manual task')).toHaveLength(2);
+    expect(api.items).toHaveLength(1); expect(api.items[0].confirmed).not.toBeNull();
+    expect(api.items[0].actions).toHaveLength(1); expect(api.items[0].actions[0].kind).toBe('task');
+    expect(api.confirmRequests).toHaveLength(0);
+  });
+  it('filters tasks by title only', async () => {
+    const api = new FakeApi();
+    for (const [index, title] of ['Alpha task', 'Beta task'].entries()) {
+      const m = fixture({ metadata: { title: `${title} source`, category: '', project: '', tags: [] }, body: title });
+      m.id = `00000000-0000-7000-8000-${String(index + 2).padStart(12, '0')}`;
+      m.confirmed = { text: m.body, metadata: m.metadata, confirmedAt: m.createdAt };
+      m.actions = [action({ id: title, materialId: m.id, title, due: null })]; api.items.push(m);
+    }
+    const user = userEvent.setup(); render(<App api={api} />); await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByText('Alpha task')).toBeTruthy(); await user.type(screen.getByRole('textbox', { name: 'Поиск задач' }), 'Beta');
+    expect(screen.getByText('Beta task')).toBeTruthy(); expect(screen.queryByText('Alpha task')).toBeNull();
+  });
+  it('shows a confirmed suggested task in Workspace without creating another source', async () => {
+    const { api, user } = await captured([action({ title: 'Suggested task' })]);
+    await user.click(screen.getByRole('button', { name: 'Подтвердить в памяти' }));
+    await user.click(screen.getByRole('button', { name: 'Закрыть карточку' }));
+    await user.click(screen.getByRole('button', { name: 'Задачи' }));
+    expect(await screen.findByText('Suggested task')).toBeTruthy(); expect(api.items).toHaveLength(1);
+  });
   it('shows a suggested task with localized due date and selects high confidence by default', async () => {
     await captured([action()]);
     expect(screen.getByRole('region', { name: 'Предложенные действия' })).toBeTruthy();

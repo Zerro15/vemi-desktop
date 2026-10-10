@@ -3,7 +3,7 @@ import { TauriApi, localError } from '../api';
 import type { CommandResponse } from '../../../../bindings/types';
 describe('Tauri transport', () => {
   it('uses generated request envelope and validates response kind', async () => {
-    const transport = vi.fn(async (): Promise<CommandResponse> => ({ type: 'status', data: { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' } }));
+    const transport = vi.fn(async (): Promise<CommandResponse> => ({ type: 'status', data: { contractVersion: 2, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' } }));
     const api = new TauriApi(transport); expect((await api.status()).offline).toBe(true);
     expect(transport).toHaveBeenCalledWith('vemi_command', { request: { command: 'status' } });
     await expect(api.getMaterial('uuid')).rejects.toMatchObject({ code: 'invalid' });

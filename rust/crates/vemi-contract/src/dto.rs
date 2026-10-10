@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use vemi_core::model;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum MaterialKindDto {
     Text,
@@ -18,6 +18,12 @@ pub enum ActionKindDto {
     Task,
     Event,
     Note,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusDto {
+    Open,
+    Done,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +78,8 @@ impl From<model::Policy> for PolicyDto {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionInput {
+    #[serde(default)]
+    pub id: Option<String>,
     pub kind: ActionKindDto,
     pub title: String,
     #[serde(default)]
@@ -91,6 +99,7 @@ pub struct ActionDto {
     pub id: String,
     pub material_id: String,
     pub kind: ActionKindDto,
+    pub status: TaskStatusDto,
     pub title: String,
     pub due: Option<String>,
     pub start: Option<String>,
@@ -104,12 +113,50 @@ impl From<model::DerivedAction> for ActionDto {
             id: v.id.to_string(),
             material_id: v.material_id.to_string(),
             kind: action_kind(v.kind),
+            status: match v.status {
+                model::TaskStatus::Open => TaskStatusDto::Open,
+                model::TaskStatus::Done => TaskStatusDto::Done,
+            },
             title: v.title,
             due: v.due.map(|d| d.to_string()),
             start: v.start.map(|t| t.to_rfc3339()),
             end: v.end.map(|t| t.to_rfc3339()),
             confidence: v.confidence,
             evidence: v.evidence,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSourceDto {
+    pub material_id: String,
+    pub title: String,
+    pub project: String,
+    pub tags: Vec<String>,
+    pub revision: u32,
+}
+impl TaskSourceDto {
+    pub fn from_summary(material: &model::TaskMaterialSummary) -> Self {
+        Self {
+            material_id: material.id.to_string(),
+            title: material.title.clone(),
+            project: material.project.clone(),
+            tags: material.tags.clone(),
+            revision: material.revision,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItemDto {
+    pub action: ActionDto,
+    pub source: TaskSourceDto,
+}
+impl TaskItemDto {
+    pub fn from_source(source: TaskSourceDto, action: model::DerivedAction) -> Self {
+        Self {
+            action: action.into(),
+            source,
         }
     }
 }
@@ -322,6 +369,25 @@ pub struct AiRequest {
     pub expected_revision: u32,
     pub target: AiTarget,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskMutationRequest {
+    pub material_id: String,
+    pub action_id: String,
+    pub expected_revision: u32,
+    #[serde(default)]
+    pub status: Option<TaskStatusDto>,
+    /// Omitted = unchanged, empty string = clear due, date = set due.
+    #[serde(default)]
+    pub due: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTaskRequest {
+    pub title: String,
+    #[serde(default)]
+    pub due: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(
@@ -345,7 +411,93 @@ pub enum CommandRequest {
     SetStoragePolicy(PolicyRequest),
     RequestAiProcessing(AiRequest),
     InspectOriginal(IdRequest),
+    ListTasks,
+    MutateTask(TaskMutationRequest),
+    CreateTask(CreateTaskRequest),
     Status,
+}
+impl CommandRequest {
+    pub fn changes_material(&self) -> bool {
+        matches!(
+            self,
+            Self::CaptureText(_)
+                | Self::CaptureUrl(_)
+                | Self::CaptureFile(_)
+                | Self::UpdateMaterial(_)
+                | Self::DeleteMaterial(_)
+                | Self::ConfirmMaterial(_)
+                | Self::ReanalyzeMaterial(_)
+                | Self::SetStoragePolicy(_)
+                | Self::RequestAiProcessing(_)
+                | Self::MutateTask(_)
+                | Self::CreateTask(_)
+        )
+    }
+}
+
+#[cfg(test)]
+mod task_event_tests {
+    use super::*;
+
+    #[test]
+    fn task_commands_are_material_changes() {
+        assert!(
+            CommandRequest::CreateTask(CreateTaskRequest {
+                title: "Task".into(),
+                due: None,
+            })
+            .changes_material()
+        );
+        assert!(
+            CommandRequest::MutateTask(TaskMutationRequest {
+                material_id: "material".into(),
+                action_id: "action".into(),
+                expected_revision: 1,
+                status: None,
+                due: Some("2026-10-10".into()),
+            })
+            .changes_material()
+        );
+        assert!(!CommandRequest::ListTasks.changes_material());
+    }
+
+    #[test]
+    fn many_tasks_map_from_lightweight_source_summary() {
+        let material_id = vemi_core::id::Id::new();
+        let summary = model::TaskMaterialSummary {
+            id: material_id,
+            revision: 4,
+            title: "Источник".into(),
+            project: "Проект".into(),
+            tags: vec!["важно".into()],
+            tasks: (0..100)
+                .map(|index| model::DerivedAction {
+                    id: vemi_core::id::Id::new(),
+                    material_id,
+                    kind: model::ActionKind::Task,
+                    title: format!("Задача {index}"),
+                    status: if index % 2 == 0 {
+                        model::TaskStatus::Open
+                    } else {
+                        model::TaskStatus::Done
+                    },
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 0,
+                    evidence: String::new(),
+                })
+                .collect(),
+        };
+        let tasks = crate::task_items_from_summaries(vec![summary]);
+        assert_eq!(tasks.len(), 100);
+        assert!(tasks.iter().all(|task| task.source.title == "Источник"
+            && task.source.project == "Проект"
+            && task.source.tags.len() == 1
+            && task.source.tags[0] == "важно"));
+        assert_eq!(tasks[0].source.revision, 4);
+        assert_eq!(tasks[1].action.status, TaskStatusDto::Done);
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -384,6 +536,7 @@ pub enum CommandResponse {
     Policy(PolicySnapshot),
     Status(StatusDto),
     Original(OriginalInfo),
+    Tasks(Vec<TaskItemDto>),
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -362,6 +362,7 @@ fn draft_from(action: &DerivedAction) -> ActionDraft {
     ActionDraft {
         kind: action.kind,
         title: action.title.clone(),
+        id: Some(action.id),
         due: action.due,
         start: action.start,
         end: action.end,

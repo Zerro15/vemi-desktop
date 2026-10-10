@@ -53,6 +53,19 @@ impl Report {
                 )
         })
     }
+    pub(crate) fn backupable(&self) -> bool {
+        self.findings.iter().all(|f| {
+            f.level != "ERROR"
+                || matches!(
+                    f.code,
+                    "index_corrupt"
+                        | "index_missing"
+                        | "index_mismatch"
+                        | "fts_mismatch"
+                        | "task_format_mismatch"
+                )
+        })
+    }
 }
 
 enum SourceFailure {
@@ -154,15 +167,18 @@ fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
             return report;
         }
     };
-    if crate::format::check(&root).is_err() {
-        report.add(
-            "ERROR",
-            "vault_format",
-            None,
-            "Vault format повреждён/не поддерживается; repair запрещён.",
-        );
-        return report;
-    }
+    let vault_format = match crate::format::check(&root) {
+        Ok(version) => version,
+        Err(_) => {
+            report.add(
+                "ERROR",
+                "vault_format",
+                None,
+                "Vault format повреждён/не поддерживается; repair запрещён.",
+            );
+            return report;
+        }
+    };
     if root.join(".restore-incomplete").exists() {
         report.add(
             "ERROR",
@@ -311,6 +327,18 @@ fn doctor_using(root: &Path, live: Option<&Connection>) -> Report {
                 continue;
             }
         };
+        if crate::format::needs_task_state_v2(&m)
+            && vault_format
+                .as_ref()
+                .is_none_or(|version| version.material_format_version < 2)
+        {
+            report.add(
+                "ERROR",
+                "task_format_mismatch",
+                Some(id.to_string()),
+                "Task status требует формат v2. Создайте backup и выполните migrate-format.",
+            );
+        }
         if !entry.file_type().map_err(|_| ()).is_ok_and(|t| t.is_dir()) {
             report.add(
                 "ERROR",

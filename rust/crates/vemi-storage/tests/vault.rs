@@ -2,7 +2,10 @@ use std::fs;
 use tempfile::TempDir;
 use vemi_core::{
     error::DomainError,
-    model::{MaterialKind, Memory, Metadata, PdfTextStatus, Policy},
+    model::{
+        ActionKind, DerivedAction, MaterialKind, Memory, Metadata, PdfTextStatus, Policy,
+        TaskStatus,
+    },
 };
 use vemi_storage::Vault;
 #[cfg(windows)]
@@ -36,6 +39,32 @@ fn vault() -> (TempDir, Vault) {
 }
 fn source(d: &TempDir, id: impl std::fmt::Display) -> std::path::PathBuf {
     d.path().join(format!("materials/{id}/source.md"))
+}
+
+fn edit_source_header(
+    d: &TempDir,
+    id: impl std::fmt::Display,
+    edit: impl FnOnce(&mut serde_json::Value),
+) {
+    let path = source(d, id);
+    let document = fs::read_to_string(&path).unwrap();
+    let header = document
+        .strip_prefix("---vemi-json\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap()
+        .0;
+    let body = document.split_once("\n---\n").unwrap().1;
+    let mut value: serde_json::Value = serde_json::from_str(header).unwrap();
+    edit(&mut value);
+    fs::write(
+        path,
+        format!(
+            "---vemi-json\n{}\n---\n{body}",
+            serde_json::to_string_pretty(&value).unwrap()
+        ),
+    )
+    .unwrap();
 }
 
 fn pdf_with_content(content: &str) -> Vec<u8> {
@@ -149,6 +178,241 @@ fn confirm_memory_persists() {
         v.get(m.id).unwrap().confirmed.unwrap().text,
         "user correction"
     );
+}
+#[test]
+fn task_state_and_due_roundtrip_restart_and_rebuild_without_changing_other_actions() {
+    let (d, v) = vault();
+    let m = v
+        .capture_text(meta("Task source"), "call home".into())
+        .unwrap();
+    let task_id = vemi_core::id::Id::new();
+    let event_id = vemi_core::id::Id::new();
+    let note_id = vemi_core::id::Id::new();
+    let confirmed = v
+        .mutate(m.id, m.revision, "confirm", |m| {
+            m.confirmed = Some(Memory {
+                text: m.body.clone(),
+                metadata: m.metadata.clone(),
+                confirmed_at: chrono::Utc::now(),
+            });
+            m.actions = vec![
+                DerivedAction {
+                    id: task_id,
+                    material_id: m.id,
+                    kind: ActionKind::Task,
+                    title: "Call home".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 90,
+                    evidence: "call home tomorrow".into(),
+                },
+                DerivedAction {
+                    id: event_id,
+                    material_id: m.id,
+                    kind: ActionKind::Event,
+                    title: "Meeting".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: Some(chrono::Utc::now()),
+                    end: None,
+                    confidence: 70,
+                    evidence: "meeting".into(),
+                },
+                DerivedAction {
+                    id: note_id,
+                    material_id: m.id,
+                    kind: ActionKind::Note,
+                    title: "Idea".into(),
+                    status: TaskStatus::Open,
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 80,
+                    evidence: "idea".into(),
+                },
+            ];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(confirmed.actions[0].status, TaskStatus::Open);
+    let old_source = fs::read_to_string(source(&d, m.id)).unwrap();
+    assert!(
+        !old_source.contains("\"status\""),
+        "open state remains implicit and backward-readable"
+    );
+    let legacy_action: DerivedAction = serde_json::from_str(&format!(
+        "{{\"id\":\"{task_id}\",\"materialId\":\"{}\",\"kind\":\"task\",\"title\":\"Legacy\"}}",
+        m.id
+    ))
+    .unwrap();
+    assert_eq!(legacy_action.status, TaskStatus::Open);
+
+    let due = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let changed = v
+        .mutate(m.id, confirmed.revision, "task_update", |m| {
+            let task = m.actions.iter_mut().find(|a| a.id == task_id).unwrap();
+            task.due = Some(due);
+            task.status = TaskStatus::Done;
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        v.mutate(m.id, confirmed.revision, "task_update", |_| Ok(())),
+        Err(DomainError::Conflict)
+    ));
+    let event_before = changed
+        .actions
+        .iter()
+        .find(|a| a.id == event_id)
+        .unwrap()
+        .clone();
+    let note_before = changed
+        .actions
+        .iter()
+        .find(|a| a.id == note_id)
+        .unwrap()
+        .clone();
+    assert_eq!(changed.actions[0].confidence, 90);
+    assert_eq!(changed.actions[0].evidence, "call home tomorrow");
+    assert!(
+        fs::read_to_string(d.path().join("vault.json"))
+            .unwrap()
+            .contains("\"materialFormatVersion\": 2")
+    );
+    let tasks = v.list_tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, m.id);
+    assert_eq!(tasks[0].revision, changed.revision);
+    assert_eq!(tasks[0].title, "Task source");
+    assert_eq!(tasks[0].project, changed.metadata.project);
+    assert_eq!(tasks[0].tags, changed.metadata.tags);
+    assert_eq!(tasks[0].tasks.len(), 1);
+    assert_eq!(tasks[0].tasks[0].id, task_id);
+    assert_eq!(tasks[0].tasks[0].status, TaskStatus::Done);
+    assert_eq!(tasks[0].tasks[0].due, Some(due));
+    drop(v);
+    fs::remove_file(d.path().join("index.sqlite3")).unwrap();
+
+    let v = Vault::open(d.path()).unwrap();
+    let persisted = v.get(m.id).unwrap();
+    assert_eq!(persisted.actions[0].due, Some(due));
+    assert_eq!(persisted.actions[0].status, TaskStatus::Done);
+    assert_eq!(
+        persisted.actions.iter().find(|a| a.id == event_id).unwrap(),
+        &event_before
+    );
+    assert_eq!(
+        persisted.actions.iter().find(|a| a.id == note_id).unwrap(),
+        &note_before
+    );
+    let reopened = v
+        .mutate(m.id, persisted.revision, "task_update", |m| {
+            let task = m.actions.iter_mut().find(|a| a.id == task_id).unwrap();
+            task.status = TaskStatus::Open;
+            Ok(())
+        })
+        .unwrap();
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    let rebuilt = v.get(m.id).unwrap();
+    assert_eq!(rebuilt.actions[0].status, TaskStatus::Open);
+    assert_eq!(rebuilt.actions[0].due, Some(due));
+    assert_eq!(rebuilt.confirmed.unwrap().text, "call home");
+    assert_eq!(reopened.actions[0].status, TaskStatus::Open);
+}
+#[test]
+fn list_tasks_filters_large_vault_with_many_materials_without_tasks() {
+    let (_d, v) = vault();
+    let mut no_task_ids = Vec::new();
+    for index in 0..256 {
+        no_task_ids.push(
+            v.capture_text(
+                meta(&format!("No task {index}")),
+                "large source payload ".repeat(512),
+            )
+            .unwrap()
+            .id,
+        );
+    }
+    let older_task = v.create_task("Older task".into(), None).unwrap();
+    let newer_task = v.create_task("Newer task".into(), None).unwrap();
+
+    // Exercise a Vault where text payloads dwarf the small task projection.
+    // Source files stay below DOCUMENT_LIMIT while the full-vault payload is >8 MiB.
+    for id in no_task_ids {
+        fs::write(source(&_d, id), {
+            let path = source(&_d, id);
+            let doc = fs::read_to_string(path).unwrap();
+            format!("{doc}{}", "body ".repeat(6_400))
+        })
+        .unwrap();
+    }
+    let input = tempfile::tempdir().unwrap();
+    let pdf_path = input.path().join("large-extraction.pdf");
+    fs::write(&pdf_path, pdf_with_content("pdf extraction fixture")).unwrap();
+    for index in 0..16 {
+        let pdf = v
+            .capture_file(meta(&format!("Large extracted text {index}")), &pdf_path)
+            .unwrap();
+        assert_eq!(pdf.pdf_text_status, PdfTextStatus::Extracted);
+        edit_source_header(&_d, pdf.id, |header| {
+            header["extractedText"] = serde_json::Value::String("extracted ".repeat(12_000));
+        });
+        fs::write(source(&_d, pdf.id), {
+            let path = source(&_d, pdf.id);
+            let doc = fs::read_to_string(path).unwrap();
+            format!("{doc}{}", "pdf body ".repeat(12_000))
+        })
+        .unwrap();
+    }
+
+    let tasks = v.list_tasks().unwrap();
+    assert_eq!(
+        tasks.iter().map(|material| material.id).collect::<Vec<_>>(),
+        vec![newer_task.id, older_task.id]
+    );
+    assert!(tasks.iter().all(|material| {
+        material
+            .tasks
+            .iter()
+            .all(|action| action.kind == ActionKind::Task)
+    }));
+    let repeated = v.list_tasks().unwrap();
+    assert_eq!(
+        repeated, tasks,
+        "repeated task projection must not duplicate rows"
+    );
+}
+
+#[test]
+fn list_tasks_reconciles_external_edits_and_refuses_missing_known_source() {
+    let (d, v) = vault();
+    let task = v.create_task("Before external edit".into(), None).unwrap();
+    let action_id = task.actions[0].id;
+    edit_source_header(&d, task.id, |header| {
+        header["metadata"]["title"] = "After external edit".into();
+        header["metadata"]["project"] = "External".into();
+        header["metadata"]["tags"] = serde_json::json!(["edited", "task"]);
+        header["actions"][0]["due"] = "2026-10-11".into();
+        header["actions"][0]["status"] = "done".into();
+    });
+
+    let summaries = v.list_tasks().unwrap();
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[0];
+    assert_eq!(summary.title, "After external edit");
+    assert_eq!(summary.project, "External");
+    assert_eq!(summary.tags, vec!["edited".to_string(), "task".to_string()]);
+    assert!(summary.revision > task.revision);
+    assert_eq!(summary.tasks.len(), 1);
+    assert_eq!(summary.tasks[0].id, action_id);
+    assert_eq!(summary.tasks[0].status, TaskStatus::Done);
+    assert_eq!(summary.tasks[0].due.unwrap().to_string(), "2026-10-11");
+
+    fs::remove_file(source(&d, task.id)).unwrap();
+    assert!(matches!(v.list_tasks(), Err(DomainError::Corrupt)));
 }
 #[test]
 fn soft_delete_retains_sources_and_hides_search() {
@@ -448,6 +712,73 @@ fn malformed_document_never_silently_overwritten() {
     fs::write(&p, "broken").unwrap();
     assert!(matches!(v.reindex(), Err(DomainError::Corrupt)));
     assert_eq!(fs::read_to_string(p).unwrap(), "broken");
+}
+#[test]
+fn duplicate_action_ids_are_rejected_without_rewriting_markdown() {
+    let (d, v) = vault();
+    let material = v
+        .capture_text(meta("Duplicate actions"), "keep source".into())
+        .unwrap();
+    let task_id = vemi_core::id::Id::new();
+    let event_id = vemi_core::id::Id::new();
+    v.mutate(material.id, material.revision, "confirm", |material| {
+        material.actions = vec![
+            DerivedAction {
+                id: task_id,
+                material_id: material.id,
+                kind: ActionKind::Task,
+                title: "Task".into(),
+                status: TaskStatus::Open,
+                due: None,
+                start: None,
+                end: None,
+                confidence: 0,
+                evidence: String::new(),
+            },
+            DerivedAction {
+                id: event_id,
+                material_id: material.id,
+                kind: ActionKind::Event,
+                title: "Event".into(),
+                status: TaskStatus::Open,
+                due: None,
+                start: Some(chrono::Utc::now()),
+                end: None,
+                confidence: 0,
+                evidence: String::new(),
+            },
+        ];
+        Ok(())
+    })
+    .unwrap();
+
+    let path = source(&d, material.id);
+    let valid_source = fs::read_to_string(&path).unwrap();
+    assert!(
+        v.mutate(material.id, 2, "invalid_duplicate", |material| {
+            material.actions[1].id = material.actions[0].id;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), valid_source);
+
+    let duplicate_source = valid_source.replace(
+        &format!("\"id\": \"{event_id}\""),
+        &format!("\"id\": \"{task_id}\""),
+    );
+    assert_ne!(duplicate_source, valid_source);
+    fs::write(&path, &duplicate_source).unwrap();
+
+    assert!(
+        v.mutate(material.id, 2, "task_update", |material| {
+            material.actions[0].status = TaskStatus::Done;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert!(v.get(material.id).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), duplicate_source);
 }
 #[test]
 fn missing_document_is_corrupt_not_silent_delete() {

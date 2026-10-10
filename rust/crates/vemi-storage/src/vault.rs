@@ -2,6 +2,7 @@ use crate::db::Db;
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -13,7 +14,10 @@ use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCa
 use vemi_core::{
     error::{DomainError, Result},
     id::Id,
-    model::{MAX_FILE, Material, MaterialKind, Metadata},
+    model::{
+        ActionKind, DerivedAction, MAX_FILE, Material, MaterialKind, Memory, Metadata,
+        TaskMaterialSummary, TaskStatus,
+    },
     ports::{AuditEntry, AuditLog},
 };
 
@@ -187,6 +191,13 @@ impl Inner {
         managed(&self.root, &format!("materials/{id}/source.md"))
     }
     fn read(&self, id: Id) -> Result<Material> {
+        self.read_document(id, false).map(|(material, _)| material)
+    }
+    fn read_with_hash(&self, id: Id) -> Result<(Material, [u8; 32])> {
+        self.read_document(id, true)
+            .and_then(|(material, hash)| Ok((material, hash.ok_or(DomainError::Corrupt)?)))
+    }
+    fn read_document(&self, id: Id, calculate_hash: bool) -> Result<(Material, Option<[u8; 32]>)> {
         let path = self.source(id)?;
         let file = File::open(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -205,6 +216,7 @@ impl Inner {
         if text.len() as u64 > DOCUMENT_LIMIT {
             return Err(DomainError::Corrupt);
         }
+        let hash = calculate_hash.then(|| Sha256::digest(text.as_bytes()).into());
         let material = parse_document(&text)?;
         if material.id != id {
             return Err(DomainError::Corrupt);
@@ -216,15 +228,20 @@ impl Inner {
                 _ => return Err(DomainError::MissingOriginal),
             }
         }
-        Ok(material)
+        Ok((material, hash))
     }
     fn write(&self, m: &Material) -> Result<()> {
+        self.write_with_hash(m).map(|_| ())
+    }
+    fn write_with_hash(&self, m: &Material) -> Result<[u8; 32]> {
         directory(&self.root, &format!("materials/{}", m.id))?;
         let doc = document(m)?;
         if doc.len() as u64 > DOCUMENT_LIMIT {
             return Err(DomainError::Invalid("Документ слишком велик".into()));
         }
-        atomic_write(&self.source(m.id)?, doc.as_bytes())
+        let hash = Sha256::digest(doc.as_bytes()).into();
+        atomic_write(&self.source(m.id)?, doc.as_bytes())?;
+        Ok(hash)
     }
     fn index(&self, m: &Material) -> Result<()> {
         let conn = self.db.lock();
@@ -282,6 +299,57 @@ impl Inner {
         }
         Ok(())
     }
+    fn task_summaries(&self) -> Result<Vec<TaskMaterialSummary>> {
+        let conn = self.db.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id, m.revision, m.title,
+                        json_extract(m.snapshot, '$.metadata.project'),
+                        json_extract(m.snapshot, '$.metadata.tags'),
+                        task.value
+                 FROM materials m
+                 JOIN json_each(m.snapshot, '$.actions') AS task
+                 WHERE m.deleted_at IS NULL AND m.confirmed=1
+                   AND json_extract(task.value, '$.kind')='task'
+                 ORDER BY m.id DESC, CAST(task.key AS INTEGER)",
+            )
+            .map_err(sql_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut summaries: Vec<TaskMaterialSummary> = Vec::new();
+        for row in rows {
+            let (id, revision, title, project, tags, task) = row.map_err(sql_error)?;
+            let id: Id = id.parse().map_err(|_| DomainError::Corrupt)?;
+            let task: DerivedAction =
+                serde_json::from_str(&task).map_err(|_| DomainError::Corrupt)?;
+            if task.material_id != id || task.kind != ActionKind::Task {
+                return Err(DomainError::Corrupt);
+            }
+            if let Some(summary) = summaries.last_mut().filter(|summary| summary.id == id) {
+                summary.tasks.push(task);
+            } else {
+                summaries.push(TaskMaterialSummary {
+                    id,
+                    revision,
+                    title,
+                    project,
+                    tags: serde_json::from_str(&tags).map_err(|_| DomainError::Corrupt)?,
+                    tasks: vec![task],
+                });
+            }
+        }
+        Ok(summaries)
+    }
     fn refresh(&self) -> Result<()> {
         let fts_version: Option<String> = self
             .db
@@ -302,20 +370,23 @@ impl Inner {
             ));
         }
         let base = managed(&self.root, "materials")?;
-        let mut snapshots = vec![];
-        let mut normalize_sources = vec![];
-        // A missing directory is never a tombstone. Preserve every last-known row.
-        let known: std::collections::HashMap<String, String> = {
+        // Keep only identifiers while scanning; snapshots may each contain multi-megabyte
+        // bodies and extracted text. A missing directory is never a tombstone.
+        let mut known_ids: std::collections::HashSet<Id> = {
             let conn = self.db.lock();
             let mut stmt = conn
-                .prepare("SELECT id,snapshot FROM materials")
+                .prepare("SELECT id FROM materials")
                 .map_err(sql_error)?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            stmt.query_map([], |r| r.get::<_, String>(0))
                 .map_err(sql_error)?
-                .collect::<std::result::Result<_, _>>()
-                .map_err(sql_error)?
+                .map(|row| {
+                    row.map_err(sql_error)?
+                        .parse()
+                        .map_err(|_| DomainError::Corrupt)
+                })
+                .collect::<Result<_>>()?
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut ids = Vec::new();
         for entry in fs::read_dir(base).map_err(io_error)? {
             fault("scan")?;
             let entry = entry.map_err(io_error)?;
@@ -328,99 +399,161 @@ impl Inner {
                 .into_string()
                 .map_err(|_| DomainError::Corrupt)?;
             let id: Id = name.parse().map_err(|_| DomainError::Corrupt)?;
-            if name != id.to_string() || seen.contains(&name) {
+            if name != id.to_string() {
                 return Err(DomainError::Corrupt);
             }
             // Ignore incomplete capture directory only if it has no source document.
             if !self.source(id)?.try_exists().map_err(io_error)? {
-                let known: bool = self
-                    .db
-                    .lock()
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
-                        [id.to_string()],
-                        |r| r.get(0),
-                    )
-                    .map_err(sql_error)?;
-                if known {
+                if known_ids.contains(&id) {
                     return Err(DomainError::Corrupt);
                 }
                 continue;
             }
-            let mut m = self.read(id)?;
-            fault("parse")?;
-            seen.insert(id.to_string());
-            let parsed = m.clone();
-            if m.kind == MaterialKind::Pdf
-                && m.pdf_text_status == vemi_core::model::PdfTextStatus::Pending
-            {
-                let original = managed(
-                    &self.root,
-                    m.original_ref
-                        .as_deref()
-                        .ok_or(DomainError::MissingOriginal)?,
-                )?;
-                crate::pdf::extract_file(&mut m, &original);
-            }
-            let source = m.clone();
-            let mut derived_only = false;
-            if let Some(old) = known.get(&name) {
-                let previous: Material =
-                    serde_json::from_str(old).map_err(|_| DomainError::Corrupt)?;
-                let mut without_pdf_derivative = m.clone();
-                without_pdf_derivative.extracted_text = previous.extracted_text.clone();
-                without_pdf_derivative.pdf_text_status = previous.pdf_text_status;
-                derived_only = without_pdf_derivative == previous;
-                if m != previous && m.revision <= previous.revision {
-                    m.revision = previous.revision;
-                    if derived_only {
-                        m.updated_at = previous.updated_at;
-                    } else {
-                        m.bump(Utc::now())?;
-                    }
-                }
-            }
-            if m != parsed || (m != source && !derived_only) {
-                normalize_sources.push(m.clone());
-            }
-            snapshots.push(m);
+            ids.push(id);
         }
-        if known.keys().any(|id| !seen.contains(id)) {
+        ids.sort_unstable();
+
+        // Pass one validates every canonical document before any index update. It
+        // retains only changed IDs and source-content hashes, never full Materials.
+        let mut changed = Vec::new();
+        let mut all_hashes = fts_version.is_none().then(|| Vec::with_capacity(ids.len()));
+        let mut needs_task_state_v2 = false;
+        for id in &ids {
+            fault("parse")?;
+            let (parsed, source_hash) = self.read_with_hash(*id)?;
+            let previous = self.snapshot(*id)?;
+            let (material, normalize_source) =
+                self.prepare_refresh_material(parsed, previous.as_ref())?;
+            known_ids.remove(id);
+            needs_task_state_v2 |= crate::format::needs_task_state_v2(&material);
+            let current = serde_json::to_string(&material).map_err(|_| DomainError::Corrupt)?;
+            let previous_json = previous
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| DomainError::Corrupt)?;
+            if previous_json.as_deref() != Some(current.as_str()) || normalize_source {
+                changed.push((*id, source_hash));
+            }
+            if let Some(all_hashes) = &mut all_hashes {
+                all_hashes.push((*id, source_hash));
+            }
+        }
+        if !known_ids.is_empty() {
             return Err(DomainError::Corrupt);
         }
-        // No source writes until the complete scan and all parses succeeded.
+
+        // No source writes or index updates until the complete scan and all parses
+        // succeeded. The apply pass is sorted and processes one full Material at a time.
         fault("scan_apply")?;
-        for m in &normalize_sources {
-            self.write(m)?;
+        if needs_task_state_v2 {
+            crate::format::mark_task_state_v2(&self.root)?;
         }
-        let mut changed = Vec::new();
-        for m in &snapshots {
-            let current = serde_json::to_string(m).map_err(|_| DomainError::Corrupt)?;
-            if known.get(&m.id.to_string()) != Some(&current) {
-                changed.push(m);
+        let apply_ids: Vec<(Id, [u8; 32])> = if let Some(all_hashes) = all_hashes {
+            // Rebuild needs every current source. Hashes make the apply pass detect
+            // external edits between validation and application without relying on mtime.
+            all_hashes
+        } else {
+            changed.into_iter().collect()
+        };
+        // Complete canonical source normalization before acquiring SQLite's write
+        // transaction, and retain only the post-write content hashes for verification.
+        let mut prepared_hashes = Vec::with_capacity(apply_ids.len());
+        for (id, expected_hash) in &apply_ids {
+            fault("parse")?;
+            let (parsed, actual_hash) = self.read_with_hash(*id)?;
+            if *expected_hash != actual_hash {
+                return Err(DomainError::Conflict);
             }
+            let previous = self.snapshot(*id)?;
+            let (material, normalize_source) =
+                self.prepare_refresh_material(parsed, previous.as_ref())?;
+            let prepared_hash = if normalize_source {
+                self.write_with_hash(&material)?
+            } else {
+                actual_hash
+            };
+            prepared_hashes.push((*id, prepared_hash));
         }
         self.db.transaction(&mut || {
             if fts_version.is_none() {
-                // Old indexes contain unnormalized ё. Rebuild from validated sources atomically.
                 self.db
                     .lock()
                     .execute("DELETE FROM material_fts", [])
                     .map_err(sql_error)?;
-                Self::index_many(&self.db.lock(), snapshots.iter())?;
+            }
+            for (id, expected_hash) in &prepared_hashes {
+                fault("parse")?;
+                let (material, actual_hash) = self.read_with_hash(*id)?;
+                if *expected_hash != actual_hash {
+                    return Err(DomainError::Conflict);
+                }
+                self.index(&material)?;
+            }
+            if fts_version.is_none() {
                 self.db
                     .lock()
                     .execute(
-                        "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1)",
+                        "INSERT INTO settings(key,value) VALUES ('fts_content_version',?1)
+                         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         [FTS_CONTENT_VERSION],
                     )
                     .map_err(sql_error)?;
-            } else {
-                Self::index_many(&self.db.lock(), changed.iter().copied())?;
             }
             fault("scan_commit")?;
             Ok(())
         })
+    }
+    fn snapshot(&self, id: Id) -> Result<Option<Material>> {
+        let snapshot: Option<String> = self
+            .db
+            .lock()
+            .query_row(
+                "SELECT snapshot FROM materials WHERE id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        snapshot
+            .map(|json| serde_json::from_str(&json).map_err(|_| DomainError::Corrupt))
+            .transpose()
+    }
+    fn prepare_refresh_material(
+        &self,
+        mut m: Material,
+        previous: Option<&Material>,
+    ) -> Result<(Material, bool)> {
+        let parsed = m.clone();
+        if m.kind == MaterialKind::Pdf
+            && m.pdf_text_status == vemi_core::model::PdfTextStatus::Pending
+        {
+            let original = managed(
+                &self.root,
+                m.original_ref
+                    .as_deref()
+                    .ok_or(DomainError::MissingOriginal)?,
+            )?;
+            crate::pdf::extract_file(&mut m, &original);
+        }
+        let source = m.clone();
+        let mut derived_only = false;
+        if let Some(previous) = previous {
+            let mut without_pdf_derivative = m.clone();
+            without_pdf_derivative.extracted_text = previous.extracted_text.clone();
+            without_pdf_derivative.pdf_text_status = previous.pdf_text_status;
+            derived_only = without_pdf_derivative == *previous;
+            if m != *previous && m.revision <= previous.revision {
+                m.revision = previous.revision;
+                if derived_only {
+                    m.updated_at = previous.updated_at;
+                } else {
+                    m.bump(Utc::now())?;
+                }
+            }
+        }
+        let normalize_source = m != parsed || (m != source && !derived_only);
+        Ok((m, normalize_source))
     }
     fn save(&self, m: &Material, action: &str) -> Result<()> {
         fault(&format!("{action}_before_source"))?;
@@ -569,6 +702,35 @@ impl Vault {
         inner.save(&m, "capture_text")?;
         Ok(m)
     }
+    pub fn create_task(&self, title: String, due: Option<chrono::NaiveDate>) -> Result<Material> {
+        let inner = self.inner.lock();
+        let metadata = Metadata {
+            title: title.clone(),
+            ..Default::default()
+        };
+        let mut material = Material::new(MaterialKind::Text, metadata.clone(), Utc::now());
+        material.body = title.clone();
+        material.confirmed = Some(Memory {
+            text: title.clone(),
+            metadata,
+            confirmed_at: Utc::now(),
+        });
+        material.actions.push(DerivedAction {
+            id: Id::new(),
+            material_id: material.id,
+            kind: ActionKind::Task,
+            title,
+            status: TaskStatus::Open,
+            due,
+            start: None,
+            end: None,
+            confidence: 0,
+            evidence: String::new(),
+        });
+        material.validate()?;
+        inner.save(&material, "create_task")?;
+        Ok(material)
+    }
     pub fn capture_url(&self, metadata: Metadata, url: String, body: String) -> Result<Material> {
         let inner = self.inner.lock();
         let mut m = Material::new(MaterialKind::Url, metadata, Utc::now());
@@ -668,6 +830,11 @@ impl Vault {
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, memory_only, false)
     }
+    pub fn list_tasks(&self) -> Result<Vec<TaskMaterialSummary>> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        inner.task_summaries()
+    }
     pub(crate) fn list_filtered(
         &self,
         offset: u32,
@@ -748,6 +915,9 @@ impl Vault {
         }
         m.bump(Utc::now())?;
         m.validate()?;
+        if crate::format::needs_task_state_v2(&m) {
+            crate::format::mark_task_state_v2(&inner.root)?;
+        }
         inner.save(&m, action)?;
         Ok(m)
     }
@@ -846,8 +1016,170 @@ fn fault(point: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vemi_core::ports::{Change, MaterialRepository};
+
+    #[test]
+    fn task_list_projection_excludes_large_pdf_source_and_extracted_text() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::open(root.path()).unwrap();
+        let expected_due = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+        {
+            let inner = vault.inner.lock();
+            for index in 0..66 {
+                let metadata = Metadata {
+                    title: format!("Task source {index}"),
+                    project: "Long term".into(),
+                    tags: vec!["important".into(), "projected".into()],
+                    ..Default::default()
+                };
+                let mut material = Material::new(MaterialKind::Pdf, metadata.clone(), Utc::now());
+                material.body = "b".repeat(128 * 1024);
+                material.extracted_text = "e".repeat(128 * 1024);
+                material.pdf_text_status = vemi_core::model::PdfTextStatus::Extracted;
+                material.original_ref = Some(format!("originals/{}/source.pdf", material.id));
+                if index != 64 {
+                    material.confirmed = Some(Memory {
+                        text: "Confirmed source".into(),
+                        metadata,
+                        confirmed_at: Utc::now(),
+                    });
+                }
+                if index == 65 {
+                    material.deleted_at = Some(Utc::now());
+                }
+                material.actions.push(DerivedAction {
+                    id: Id::new(),
+                    material_id: material.id,
+                    kind: ActionKind::Task,
+                    title: format!("Task {index}"),
+                    status: TaskStatus::Open,
+                    due: Some(expected_due),
+                    start: None,
+                    end: None,
+                    confidence: 0,
+                    evidence: String::new(),
+                });
+                material.validate().unwrap();
+                let original_dir =
+                    directory(&inner.root, &format!("originals/{}", material.id)).unwrap();
+                fs::write(original_dir.join("source.pdf"), b"PDF fixture").unwrap();
+                inner.save(&material, "capture_file").unwrap();
+            }
+        }
+
+        let summaries = vault.list_tasks().unwrap();
+        assert_eq!(summaries.len(), 64);
+        assert!(summaries.iter().all(|summary| {
+            summary.tasks.len() == 1
+                && summary.tasks[0].due == Some(expected_due)
+                && summary.title.starts_with("Task source ")
+                && summary.project == "Long term"
+                && summary.tags == ["important", "projected"]
+        }));
+        let projected_bytes: usize = summaries
+            .iter()
+            .map(|summary| {
+                summary.title.len()
+                    + summary.project.len()
+                    + summary.tags.iter().map(String::len).sum::<usize>()
+                    + summary
+                        .tasks
+                        .iter()
+                        .map(|task| task.title.len() + task.evidence.len())
+                        .sum::<usize>()
+            })
+            .sum();
+        assert!(projected_bytes < 64 * 1024);
+    }
+
     // Keep the process-crash lifecycle test separate from repeated fault-boundary lock cycles.
     static STORAGE_PROCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn task_status_faults_recover_without_losing_markdown_state() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for point in [
+            "write_temp",
+            "write_rename",
+            "task_update_after_source",
+            "index_commit",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            let base = v.create_task("Отчётность".into(), None).unwrap();
+            let due = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+            FAILURE.with(|hook| *hook.borrow_mut() = Some(point.into()));
+            let result = v.change(
+                base.id,
+                base.revision,
+                Change::TaskUpdate {
+                    action_id: base.actions[0].id,
+                    status: Some(TaskStatus::Done),
+                    due: Some(Some(due)),
+                },
+            );
+            FAILURE.with(|hook| *hook.borrow_mut() = None);
+            assert!(result.is_err(), "{point}");
+            drop(v);
+
+            let reopened = Vault::open(d.path()).unwrap();
+            let actual = reopened.get(base.id).unwrap();
+            assert_eq!(actual.body, base.body, "{point}");
+            assert!(
+                actual == base
+                    || (actual.revision == base.revision + 1
+                        && actual.actions[0].status == TaskStatus::Done
+                        && actual.actions[0].due == Some(due)),
+                "{point}"
+            );
+            assert!(reopened.diagnose().healthy(), "{point}");
+            assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, base.id);
+        }
+    }
+
+    #[test]
+    fn interrupted_marker_upgrade_retries_without_changing_task_source() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for point in ["write_temp", "write_rename"] {
+            let d = tempfile::tempdir().unwrap();
+            let v = Vault::open(d.path()).unwrap();
+            let task = v.create_task("Отчётность".into(), None).unwrap();
+            let done = v
+                .change(
+                    task.id,
+                    task.revision,
+                    Change::TaskUpdate {
+                        action_id: task.actions[0].id,
+                        status: Some(TaskStatus::Done),
+                        due: None,
+                    },
+                )
+                .unwrap();
+            let source = d.path().join(format!("materials/{}/source.md", task.id));
+            let original = fs::read(&source).unwrap();
+            drop(v);
+            let marker = d.path().join("vault.json");
+            let v1 = b"{\"formatVersion\":1,\"materialFormatVersion\":1}\n";
+            fs::write(&marker, v1).unwrap();
+
+            FAILURE.with(|hook| *hook.borrow_mut() = Some(point.into()));
+            let failed = Vault::open(d.path());
+            FAILURE.with(|hook| *hook.borrow_mut() = None);
+            assert!(failed.is_err(), "{point}");
+            let version = crate::format::check(d.path()).unwrap().unwrap();
+            assert_eq!(
+                version.material_format_version,
+                if point == "write_temp" { 1 } else { 2 },
+                "{point}"
+            );
+            assert_eq!(fs::read(&source).unwrap(), original, "{point}");
+
+            let reopened = Vault::open(d.path()).unwrap();
+            assert_eq!(reopened.get(task.id).unwrap(), done);
+            assert!(reopened.diagnose().healthy());
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+    }
 
     #[test]
     fn storage_recovery_fault_boundaries_restart_without_silent_loss() {

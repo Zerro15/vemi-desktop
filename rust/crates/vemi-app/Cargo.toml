@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 vemi-core = { path = "../vemi-core" }
+chrono.workspace = true
 
 [dev-dependencies]
 vemi-storage = { path = "../vemi-storage" }

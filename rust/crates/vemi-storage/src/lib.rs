@@ -12,7 +12,7 @@ pub use vault::Vault;
 use vemi_core::{
     error::Result,
     id::Id,
-    model::Material,
+    model::{Material, TaskMaterialSummary},
     ports::{Capture, Change, MaterialRepository},
 };
 impl MaterialRepository for Vault {
@@ -27,6 +27,9 @@ impl MaterialRepository for Vault {
             Capture::File { metadata, path } => self.capture_file(metadata, &path),
         }
     }
+    fn create_task(&self, title: String, due: Option<chrono::NaiveDate>) -> Result<Material> {
+        Vault::create_task(self, title, due)
+    }
     fn get(&self, id: Id) -> Result<Material> {
         Vault::get(self, id)
     }
@@ -39,6 +42,9 @@ impl MaterialRepository for Vault {
     fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, false, true)
     }
+    fn list_tasks(&self) -> Result<Vec<TaskMaterialSummary>> {
+        Vault::list_tasks(self)
+    }
     fn read_original(&self, id: Id) -> Result<Vec<u8>> {
         Vault::read_original(self, id)
     }
@@ -49,6 +55,7 @@ impl MaterialRepository for Vault {
             Change::Analysis(_) => "analysis",
             Change::Policy(_) => "policy",
             Change::Delete(_) => "soft_delete",
+            Change::TaskUpdate { .. } => "task_update",
         };
         self.mutate(id, expected, label, |m| {
             match change {
@@ -66,6 +73,28 @@ impl MaterialRepository for Vault {
                 Change::Analysis(analysis) => m.analysis = analysis,
                 Change::Policy(policy) => m.policy = policy,
                 Change::Delete(at) => m.deleted_at = Some(at),
+                Change::TaskUpdate {
+                    action_id,
+                    status,
+                    due,
+                } => {
+                    let action = m
+                        .actions
+                        .iter_mut()
+                        .find(|action| action.id == action_id)
+                        .ok_or(vemi_core::error::DomainError::NotFound)?;
+                    if action.kind != vemi_core::model::ActionKind::Task {
+                        return Err(vemi_core::error::DomainError::Invalid(
+                            "Действие не является задачей".into(),
+                        ));
+                    }
+                    if let Some(status) = status {
+                        action.status = status;
+                    }
+                    if let Some(due) = due {
+                        action.due = due;
+                    }
+                }
             };
             Ok(())
         })

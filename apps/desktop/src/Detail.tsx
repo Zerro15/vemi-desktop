@@ -4,7 +4,7 @@ import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
 
-type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'>;
+type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'> & Partial<Pick<ActionInput, 'id'>>;
 const MAX_ACTIONS = 100;
 type SuggestionDraft = { choices: Record<string, boolean> };
 
@@ -17,7 +17,7 @@ function selectActions(existing: ActionWithDates[], suggestions: ActionWithDates
   const actions: ActionInput[] = [];
   const seen = new Set(existing.map(actionKey));
   const selectedKeys = new Set<string>();
-  existing.forEach(action => actions.push(toActionInput(action)));
+  existing.forEach(action => actions.push(toActionInput(action, true)));
   const append = (action: ActionInput) => {
     const key = actionKey(action);
     if (seen.has(key)) return false;
@@ -71,8 +71,8 @@ function confidenceLabel(confidence: number) {
   return 'Низкая уверенность';
 }
 
-function toActionInput(action: ActionWithDates): ActionInput {
-  return { kind: action.kind, title: action.title, due: action.due, start: action.start,
+function toActionInput(action: ActionWithDates, includeId = false): ActionInput {
+  return { ...(includeId && 'id' in action ? { id: action.id } : {}), kind: action.kind, title: action.title, due: action.due, start: action.start,
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 

@@ -6,7 +6,12 @@ pub use dto::*;
 pub use error::*;
 use std::path::PathBuf;
 use vemi_app::App;
-use vemi_core::{error::DomainError, id::Id, model::ActionDraft, ports::Capture};
+use vemi_core::{
+    error::DomainError,
+    id::Id,
+    model::{ActionDraft, TaskMaterialSummary, TaskStatus},
+    ports::Capture,
+};
 fn id(value: &str) -> Result<Id, CommandError> {
     value
         .parse()
@@ -27,6 +32,18 @@ fn parse_instant(value: &str) -> Result<DateTime<Utc>, CommandError> {
     DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
         .map_err(|_| DomainError::Invalid("Неверное время действия".into()).into())
+}
+fn task_items_from_summaries(materials: Vec<TaskMaterialSummary>) -> Vec<TaskItemDto> {
+    materials
+        .into_iter()
+        .flat_map(|summary| {
+            let source = TaskSourceDto::from_summary(&summary);
+            summary
+                .tasks
+                .into_iter()
+                .map(move |action| TaskItemDto::from_source(source.clone(), action))
+        })
+        .collect()
 }
 pub fn dispatch(
     app: &App,
@@ -81,6 +98,37 @@ pub fn dispatch(
                 next_offset: None,
             }));
         }
+        CommandRequest::ListTasks => {
+            let tasks = task_items_from_summaries(app.list_tasks()?);
+            return Ok(CommandResponse::Tasks(tasks));
+        }
+        CommandRequest::MutateTask(r) => {
+            let status = r.status.map(|status| match status {
+                TaskStatusDto::Open => TaskStatus::Open,
+                TaskStatusDto::Done => TaskStatus::Done,
+            });
+            let due = r
+                .due
+                .map(|value| {
+                    if value.is_empty() {
+                        Ok(None)
+                    } else {
+                        parse_date(&value).map(Some)
+                    }
+                })
+                .transpose()?;
+            app.update_task(
+                id(&r.material_id)?,
+                revision(r.expected_revision)?,
+                id(&r.action_id)?,
+                status,
+                due,
+            )?
+        }
+        CommandRequest::CreateTask(r) => {
+            let due = r.due.map(|value| parse_date(&value)).transpose()?;
+            app.create_task(r.title, due)?
+        }
         CommandRequest::UpdateMaterial(r) => app.update(
             id(&r.id)?,
             revision(r.expected_revision)?,
@@ -98,6 +146,7 @@ pub fn dispatch(
                     Ok(ActionDraft {
                         kind: a.kind.into(),
                         title: a.title,
+                        id: a.id.as_deref().map(id).transpose()?,
                         due: a.due.map(|s| parse_date(&s)).transpose()?,
                         start: a.start.map(|s| parse_instant(&s)).transpose()?,
                         end: a.end.map(|s| parse_instant(&s)).transpose()?,
@@ -157,7 +206,7 @@ pub fn dispatch(
         }
         CommandRequest::Status => {
             return Ok(CommandResponse::Status(StatusDto {
-                contract_version: 1,
+                contract_version: 2,
                 offline: true,
                 sync_supported: false,
                 cloud_ai_supported: false,

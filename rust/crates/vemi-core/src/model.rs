@@ -5,6 +5,7 @@ use crate::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -96,6 +97,13 @@ pub enum ActionKind {
     Event,
     Note,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Open,
+    Done,
+}
 /// A derived action: a `Task`, `Event` or `Note` proposed from, or confirmed for, a Material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -104,6 +112,9 @@ pub struct DerivedAction {
     pub material_id: Id,
     pub kind: ActionKind,
     pub title: String,
+    /// Task lifecycle. Older Vaults omit this field and are read as open.
+    #[serde(default, skip_serializing_if = "is_open")]
+    pub status: TaskStatus,
     /// Task deadline (`None` for events/notes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<NaiveDate>,
@@ -127,6 +138,9 @@ pub struct DerivedAction {
 pub struct ActionDraft {
     pub kind: ActionKind,
     pub title: String,
+    /// Existing action identity is carried through confirmation edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +158,7 @@ impl ActionDraft {
         Self {
             kind,
             title: title.into(),
+            id: None,
             due: None,
             start: None,
             end: None,
@@ -158,6 +173,7 @@ impl ActionDraft {
             material_id,
             kind: self.kind,
             title: self.title,
+            status: TaskStatus::Open,
             due: self.due,
             start: self.start,
             end: self.end,
@@ -165,6 +181,9 @@ impl ActionDraft {
             evidence: self.evidence,
         }
     }
+}
+fn is_open(v: &TaskStatus) -> bool {
+    *v == TaskStatus::Open
 }
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
@@ -223,6 +242,18 @@ pub struct Material {
     pub sync_state: SyncState,
     pub remote_etag: Option<String>,
 }
+
+/// Lightweight task-list projection; deliberately excludes the Material's source and analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskMaterialSummary {
+    pub id: Id,
+    pub revision: u32,
+    pub title: String,
+    pub project: String,
+    pub tags: Vec<String>,
+    pub tasks: Vec<DerivedAction>,
+}
+
 impl Material {
     pub fn new(kind: MaterialKind, metadata: Metadata, now: DateTime<Utc>) -> Self {
         Self {
@@ -297,8 +328,17 @@ impl Material {
                 return Err(DomainError::Invalid("Память слишком велика".into()));
             }
         }
+        let mut action_ids = HashSet::with_capacity(self.actions.len());
+        for action in &self.actions {
+            if !action_ids.insert(action.id) {
+                return Err(DomainError::Invalid(
+                    "Повторяющийся ID подтверждённого действия".into(),
+                ));
+            }
+        }
         for action in self.actions.iter().chain(&self.analysis.suggested_actions) {
             if action.material_id != self.id
+                || (action.status == TaskStatus::Done && action.kind != ActionKind::Task)
                 || action.title.trim().is_empty()
                 || action.title.len() > 800
                 || action.title.chars().any(char::is_control)
@@ -451,5 +491,69 @@ mod tests {
         );
         m.revision = u32::MAX;
         assert!(m.bump(Utc::now()).is_err());
+    }
+
+    fn action(id: Id, kind: ActionKind, title: &str) -> DerivedAction {
+        DerivedAction {
+            id,
+            material_id: Id::new(),
+            kind,
+            title: title.into(),
+            status: TaskStatus::Open,
+            due: None,
+            start: None,
+            end: None,
+            confidence: 0,
+            evidence: String::new(),
+        }
+    }
+
+    fn material_with_actions(mut actions: Vec<DerivedAction>) -> Material {
+        let mut material = Material::new(
+            MaterialKind::Text,
+            Metadata {
+                title: "Actions".into(),
+                ..Default::default()
+            },
+            Utc::now(),
+        );
+        for action in &mut actions {
+            action.material_id = material.id;
+        }
+        material.actions = actions;
+        material
+    }
+
+    #[test]
+    fn duplicate_confirmed_task_ids_are_rejected() {
+        let action_id = Id::new();
+        let material = material_with_actions(vec![
+            action(action_id, ActionKind::Task, "First"),
+            action(action_id, ActionKind::Task, "Second"),
+        ]);
+        assert!(material.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_task_and_event_ids_are_rejected() {
+        let action_id = Id::new();
+        let material = material_with_actions(vec![
+            action(action_id, ActionKind::Task, "Task"),
+            action(action_id, ActionKind::Event, "Event"),
+        ]);
+        assert!(material.validate().is_err());
+    }
+
+    #[test]
+    fn unique_confirmed_ids_are_valid_and_suggested_ids_are_independent() {
+        let shared_id = Id::new();
+        let mut material = material_with_actions(vec![
+            action(shared_id, ActionKind::Task, "Task"),
+            action(Id::new(), ActionKind::Event, "Event"),
+        ]);
+        let mut suggested = action(shared_id, ActionKind::Task, "Suggested task");
+        suggested.material_id = material.id;
+        material.analysis.suggested_actions = vec![suggested];
+        assert!(material.validate().is_ok());
     }
 }

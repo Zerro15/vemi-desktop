@@ -131,7 +131,7 @@ pub(crate) fn backup_locked(
         || crate::diagnostics::doctor(root),
         |connection| crate::diagnostics::doctor_live(root, connection),
     );
-    if !report.repairable() {
+    if !report.backupable() {
         return Err(DomainError::Corrupt);
     }
     let dest = new_destination(destination, root)?;
@@ -162,6 +162,20 @@ pub(crate) fn backup_locked(
             bytes: fs::metadata(dest.join("vault.json")).map_err(io)?.len(),
             sha256: hash_file(&dest.join("vault.json"))?,
         });
+    }
+    if report
+        .findings
+        .iter()
+        .any(|finding| finding.code == "task_format_mismatch")
+    {
+        format::mark_task_state_v2(&dest)?;
+        let marker = manifest
+            .entries
+            .iter_mut()
+            .find(|entry| entry.path == "vault.json")
+            .ok_or(DomainError::Corrupt)?;
+        marker.bytes = fs::metadata(dest.join("vault.json")).map_err(io)?.len();
+        marker.sha256 = hash_file(&dest.join("vault.json"))?;
     }
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|_| DomainError::Corrupt)?;
     atomic_write(&managed(&dest, "backup-manifest.json")?, &bytes)?;
@@ -256,8 +270,19 @@ pub fn restore(backup: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 pub fn migrate_legacy(root: &Path, backup_path: &Path) -> Result<()> {
-    backup(root, backup_path)?;
+    reject_link(root)?;
     let root = root.canonicalize().map_err(io)?;
     let _lock = writer_lock(&root)?;
-    format::initialize(&root)
+    format::check(&root)?;
+    // Keep one writer lock across the verified backup and marker change.
+    backup_locked(&root, backup_path, None)?;
+    let needs_v2 = crate::diagnostics::doctor(&root)
+        .findings
+        .iter()
+        .any(|finding| finding.code == "task_format_mismatch");
+    format::initialize(&root)?;
+    if needs_v2 {
+        format::mark_task_state_v2(&root)?;
+    }
+    Ok(())
 }
