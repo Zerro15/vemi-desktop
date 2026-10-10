@@ -12,7 +12,7 @@ pub use vault::Vault;
 use vemi_core::{
     error::Result,
     id::Id,
-    model::Material,
+    model::{Material, TaskMaterialSummary},
     ports::{Capture, Change, MaterialRepository},
 };
 impl MaterialRepository for Vault {
@@ -42,7 +42,7 @@ impl MaterialRepository for Vault {
     fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, false, true)
     }
-    fn list_tasks(&self) -> Result<Vec<Material>> {
+    fn list_tasks(&self) -> Result<Vec<TaskMaterialSummary>> {
         Vault::list_tasks(self)
     }
     fn read_original(&self, id: Id) -> Result<Vec<u8>> {

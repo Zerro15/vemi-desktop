@@ -190,7 +190,14 @@ fn completed_task_survives_backup_restore_doctor_and_fts_rebuild() {
     restore(&backup_dir, &restored).unwrap();
     let r = Vault::open(&restored).unwrap();
     assert_eq!(r.get(created.id).unwrap(), done);
-    assert_eq!(r.list_tasks().unwrap(), vec![done.clone()]);
+    let task_list = r.list_tasks().unwrap();
+    assert_eq!(task_list.len(), 1);
+    assert_eq!(task_list[0].id, done.id);
+    assert_eq!(task_list[0].revision, done.revision);
+    assert_eq!(task_list[0].title, done.metadata.title);
+    assert_eq!(task_list[0].project, done.metadata.project);
+    assert_eq!(task_list[0].tags, done.metadata.tags);
+    assert_eq!(task_list[0].tasks, vec![done.actions[0].clone()]);
     assert_eq!(r.search("отчет", 10).unwrap()[0].id, created.id);
     assert!(r.diagnose().healthy());
     assert_eq!(fs::read(restored.join(&source)).unwrap(), original);
@@ -291,7 +298,11 @@ fn reconciliation_upgrades_stale_v1_marker_for_completed_task_without_changing_s
 
     let reopened = Vault::open(&root).unwrap();
     assert_eq!(reopened.get(task.id).unwrap(), done);
-    assert_eq!(reopened.list_tasks().unwrap(), vec![done]);
+    let task_list = reopened.list_tasks().unwrap();
+    assert_eq!(task_list.len(), 1);
+    assert_eq!(task_list[0].id, done.id);
+    assert_eq!(task_list[0].revision, done.revision);
+    assert_eq!(task_list[0].tasks, vec![done.actions[0].clone()]);
     assert_eq!(reopened.search("отчет", 10).unwrap()[0].id, task.id);
     assert!(reopened.diagnose().healthy());
     assert_eq!(fs::read(&source).unwrap(), original);

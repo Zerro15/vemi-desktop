@@ -49,7 +49,7 @@ fn task_commands_use_material_revision_and_preserve_state_on_reconfirm() {
 
     let reconfirmed = material(call(
         &app,
-        json!({"command":"confirm_material","payload":{"id":changed.id,"expectedRevision":changed.revision,"metadata":meta("Source"),"text":"source text","actions":[{"id":changed.actions[0].id,"kind":"task","title":"Call home","due":"2026-10-12"},{"id":changed.actions[1].id,"kind":"event","title":"Meeting","start":"2026-10-10T10:00:00Z"},{"id":changed.actions[2].id,"kind":"note","title":"Idea"}]}}),
+        json!({"command":"confirm_material","payload":{"id":changed.id,"expectedRevision":changed.revision,"metadata":{"title":"Source","category":"","project":"Projects","tags":["Work"]},"text":"source text","actions":[{"id":changed.actions[0].id,"kind":"task","title":"Call home","due":"2026-10-12"},{"id":changed.actions[1].id,"kind":"event","title":"Meeting","start":"2026-10-10T10:00:00Z"},{"id":changed.actions[2].id,"kind":"note","title":"Idea"}]}}),
     ));
     assert_eq!(reconfirmed.actions[0].id, task_id);
     assert_eq!(
@@ -62,7 +62,11 @@ fn task_commands_use_material_revision_and_preserve_state_on_reconfirm() {
         CommandResponse::Tasks(tasks) => {
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].action.status, vemi_contract::TaskStatusDto::Done);
+            assert_eq!(tasks[0].action.due.as_deref(), Some("2026-10-12"));
             assert_eq!(tasks[0].source.title, "Source");
+            assert_eq!(tasks[0].source.project, "Projects");
+            assert_eq!(tasks[0].source.tags, vec!["Work"]);
+            assert_eq!(tasks[0].source.revision, reconfirmed.revision);
         }
         _ => panic!("expected tasks"),
     }

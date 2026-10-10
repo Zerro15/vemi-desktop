@@ -255,18 +255,17 @@ fn task_state_and_due_roundtrip_restart_and_rebuild_without_changing_other_actio
             .unwrap()
             .contains("\"materialFormatVersion\": 2")
     );
-    assert_eq!(
-        v.list_tasks()
-            .unwrap()
-            .iter()
-            .map(|m| m
-                .actions
-                .iter()
-                .filter(|a| a.kind == ActionKind::Task)
-                .count())
-            .sum::<usize>(),
-        1
-    );
+    let tasks = v.list_tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, m.id);
+    assert_eq!(tasks[0].revision, changed.revision);
+    assert_eq!(tasks[0].title, "Task source");
+    assert_eq!(tasks[0].project, changed.metadata.project);
+    assert_eq!(tasks[0].tags, changed.metadata.tags);
+    assert_eq!(tasks[0].tasks.len(), 1);
+    assert_eq!(tasks[0].tasks[0].id, task_id);
+    assert_eq!(tasks[0].tasks[0].status, TaskStatus::Done);
+    assert_eq!(tasks[0].tasks[0].due, Some(due));
     drop(v);
     fs::remove_file(d.path().join("index.sqlite3")).unwrap();
 
@@ -316,11 +315,10 @@ fn list_tasks_filters_large_vault_with_many_materials_without_tasks() {
         vec![newer_task.id, older_task.id]
     );
     assert!(tasks.iter().all(|material| {
-        material.confirmed.is_some()
-            && material
-                .actions
-                .iter()
-                .any(|action| action.kind == ActionKind::Task)
+        material
+            .tasks
+            .iter()
+            .all(|action| action.kind == ActionKind::Task)
     }));
 }
 #[test]

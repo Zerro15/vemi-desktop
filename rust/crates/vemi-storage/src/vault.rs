@@ -14,7 +14,8 @@ use vemi_core::{
     error::{DomainError, Result},
     id::Id,
     model::{
-        ActionKind, DerivedAction, MAX_FILE, Material, MaterialKind, Memory, Metadata, TaskStatus,
+        ActionKind, DerivedAction, MAX_FILE, Material, MaterialKind, Memory, Metadata,
+        TaskMaterialSummary, TaskStatus,
     },
     ports::{AuditEntry, AuditLog},
 };
@@ -283,6 +284,57 @@ impl Inner {
             }
         }
         Ok(())
+    }
+    fn task_summaries(&self) -> Result<Vec<TaskMaterialSummary>> {
+        let conn = self.db.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id, m.revision, m.title,
+                        json_extract(m.snapshot, '$.metadata.project'),
+                        json_extract(m.snapshot, '$.metadata.tags'),
+                        task.value
+                 FROM materials m
+                 JOIN json_each(m.snapshot, '$.actions') AS task
+                 WHERE m.deleted_at IS NULL AND m.confirmed=1
+                   AND json_extract(task.value, '$.kind')='task'
+                 ORDER BY m.id DESC, CAST(task.key AS INTEGER)",
+            )
+            .map_err(sql_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut summaries: Vec<TaskMaterialSummary> = Vec::new();
+        for row in rows {
+            let (id, revision, title, project, tags, task) = row.map_err(sql_error)?;
+            let id: Id = id.parse().map_err(|_| DomainError::Corrupt)?;
+            let task: DerivedAction =
+                serde_json::from_str(&task).map_err(|_| DomainError::Corrupt)?;
+            if task.material_id != id || task.kind != ActionKind::Task {
+                return Err(DomainError::Corrupt);
+            }
+            if let Some(summary) = summaries.last_mut().filter(|summary| summary.id == id) {
+                summary.tasks.push(task);
+            } else {
+                summaries.push(TaskMaterialSummary {
+                    id,
+                    revision,
+                    title,
+                    project,
+                    tags: serde_json::from_str(&tags).map_err(|_| DomainError::Corrupt)?,
+                    tasks: vec![task],
+                });
+            }
+        }
+        Ok(summaries)
     }
     fn refresh(&self) -> Result<()> {
         let fts_version: Option<String> = self
@@ -702,31 +754,10 @@ impl Vault {
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, memory_only, false)
     }
-    pub fn list_tasks(&self) -> Result<Vec<Material>> {
+    pub fn list_tasks(&self) -> Result<Vec<TaskMaterialSummary>> {
         let inner = self.inner.lock();
         inner.refresh()?;
-        let conn = inner.db.lock();
-        let mut stmt = conn
-            .prepare(
-                "SELECT m.snapshot FROM materials m
-                 WHERE m.deleted_at IS NULL AND m.confirmed=1
-                   AND EXISTS (
-                       SELECT 1 FROM json_each(m.snapshot, '$.actions') AS action
-                       WHERE json_extract(action.value, '$.kind')='task'
-                   )
-                 ORDER BY m.id DESC",
-            )
-            .map_err(sql_error)?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(sql_error)?;
-        let mut materials = Vec::new();
-        for row in rows {
-            let material: Material =
-                serde_json::from_str(&row.map_err(sql_error)?).map_err(|_| DomainError::Corrupt)?;
-            materials.push(material);
-        }
-        Ok(materials)
+        inner.task_summaries()
     }
     pub(crate) fn list_filtered(
         &self,
@@ -910,6 +941,81 @@ fn fault(point: &str) -> Result<()> {
 mod tests {
     use super::*;
     use vemi_core::ports::{Change, MaterialRepository};
+
+    #[test]
+    fn task_list_projection_excludes_large_pdf_source_and_extracted_text() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::open(root.path()).unwrap();
+        let expected_due = chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+        {
+            let inner = vault.inner.lock();
+            for index in 0..66 {
+                let metadata = Metadata {
+                    title: format!("Task source {index}"),
+                    project: "Long term".into(),
+                    tags: vec!["important".into(), "projected".into()],
+                    ..Default::default()
+                };
+                let mut material = Material::new(MaterialKind::Pdf, metadata.clone(), Utc::now());
+                material.body = "b".repeat(128 * 1024);
+                material.extracted_text = "e".repeat(128 * 1024);
+                material.pdf_text_status = vemi_core::model::PdfTextStatus::Extracted;
+                material.original_ref = Some(format!("originals/{}/source.pdf", material.id));
+                if index != 64 {
+                    material.confirmed = Some(Memory {
+                        text: "Confirmed source".into(),
+                        metadata,
+                        confirmed_at: Utc::now(),
+                    });
+                }
+                if index == 65 {
+                    material.deleted_at = Some(Utc::now());
+                }
+                material.actions.push(DerivedAction {
+                    id: Id::new(),
+                    material_id: material.id,
+                    kind: ActionKind::Task,
+                    title: format!("Task {index}"),
+                    status: TaskStatus::Open,
+                    due: Some(expected_due),
+                    start: None,
+                    end: None,
+                    confidence: 0,
+                    evidence: String::new(),
+                });
+                material.validate().unwrap();
+                let original_dir =
+                    directory(&inner.root, &format!("originals/{}", material.id)).unwrap();
+                fs::write(original_dir.join("source.pdf"), b"PDF fixture").unwrap();
+                inner.save(&material, "capture_file").unwrap();
+            }
+        }
+
+        let summaries = vault.list_tasks().unwrap();
+        assert_eq!(summaries.len(), 64);
+        assert!(summaries.iter().all(|summary| {
+            summary.tasks.len() == 1
+                && summary.tasks[0].due == Some(expected_due)
+                && summary.title.starts_with("Task source ")
+                && summary.project == "Long term"
+                && summary.tags == ["important", "projected"]
+        }));
+        let projected_bytes: usize = summaries
+            .iter()
+            .map(|summary| {
+                summary.title.len()
+                    + summary.project.len()
+                    + summary.tags.iter().map(String::len).sum::<usize>()
+                    + summary
+                        .tasks
+                        .iter()
+                        .map(|task| task.title.len() + task.evidence.len())
+                        .sum::<usize>()
+            })
+            .sum();
+        assert!(projected_bytes < 64 * 1024);
+    }
+
     // Keep the process-crash lifecycle test separate from repeated fault-boundary lock cycles.
     static STORAGE_PROCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

@@ -55,7 +55,7 @@ impl App {
     pub fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>> {
         self.repo.inbox(offset, limit)
     }
-    pub fn list_tasks(&self) -> Result<Vec<Material>> {
+    pub fn list_tasks(&self) -> Result<Vec<vemi_core::model::TaskMaterialSummary>> {
         self.repo.list_tasks()
     }
     pub fn create_task(&self, title: String, due: Option<chrono::NaiveDate>) -> Result<Material> {

@@ -242,6 +242,18 @@ pub struct Material {
     pub sync_state: SyncState,
     pub remote_etag: Option<String>,
 }
+
+/// Lightweight task-list projection; deliberately excludes the Material's source and analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskMaterialSummary {
+    pub id: Id,
+    pub revision: u32,
+    pub title: String,
+    pub project: String,
+    pub tags: Vec<String>,
+    pub tasks: Vec<DerivedAction>,
+}
+
 impl Material {
     pub fn new(kind: MaterialKind, metadata: Metadata, now: DateTime<Utc>) -> Self {
         Self {

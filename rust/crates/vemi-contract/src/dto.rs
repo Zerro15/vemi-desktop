@@ -136,12 +136,12 @@ pub struct TaskSourceDto {
     pub revision: u32,
 }
 impl TaskSourceDto {
-    pub fn from_material(material: &model::Material) -> Self {
+    pub fn from_summary(material: &model::TaskMaterialSummary) -> Self {
         Self {
             material_id: material.id.to_string(),
-            title: material.metadata.title.clone(),
-            project: material.metadata.project.clone(),
-            tags: material.metadata.tags.clone(),
+            title: material.title.clone(),
+            project: material.project.clone(),
+            tags: material.tags.clone(),
             revision: material.revision,
         }
     }
@@ -462,44 +462,41 @@ mod task_event_tests {
     }
 
     #[test]
-    fn many_tasks_copy_only_lightweight_source_fields() {
-        let mut material = model::Material::new(
-            model::MaterialKind::Text,
-            model::Metadata {
-                title: "Источник".into(),
-                project: "Проект".into(),
-                tags: vec!["важно".into()],
-                ..Default::default()
-            },
-            chrono::Utc::now(),
-        );
-        material.body = "x".repeat(900_000);
-        material.confirmed = Some(model::Memory {
-            text: "Суть".into(),
-            metadata: material.metadata.clone(),
-            confirmed_at: chrono::Utc::now(),
-        });
-        material.actions = (0..100)
-            .map(|index| model::DerivedAction {
-                id: vemi_core::id::Id::new(),
-                material_id: material.id,
-                kind: model::ActionKind::Task,
-                title: format!("Задача {index}"),
-                status: model::TaskStatus::Open,
-                due: None,
-                start: None,
-                end: None,
-                confidence: 0,
-                evidence: String::new(),
-            })
-            .collect();
-        material.validate().unwrap();
-        let tasks = crate::task_items_from_materials(vec![material]);
+    fn many_tasks_map_from_lightweight_source_summary() {
+        let material_id = vemi_core::id::Id::new();
+        let summary = model::TaskMaterialSummary {
+            id: material_id,
+            revision: 4,
+            title: "Источник".into(),
+            project: "Проект".into(),
+            tags: vec!["важно".into()],
+            tasks: (0..100)
+                .map(|index| model::DerivedAction {
+                    id: vemi_core::id::Id::new(),
+                    material_id,
+                    kind: model::ActionKind::Task,
+                    title: format!("Задача {index}"),
+                    status: if index % 2 == 0 {
+                        model::TaskStatus::Open
+                    } else {
+                        model::TaskStatus::Done
+                    },
+                    due: None,
+                    start: None,
+                    end: None,
+                    confidence: 0,
+                    evidence: String::new(),
+                })
+                .collect(),
+        };
+        let tasks = crate::task_items_from_summaries(vec![summary]);
         assert_eq!(tasks.len(), 100);
         assert!(tasks.iter().all(|task| task.source.title == "Источник"
             && task.source.project == "Проект"
             && task.source.tags.len() == 1
             && task.source.tags[0] == "важно"));
+        assert_eq!(tasks[0].source.revision, 4);
+        assert_eq!(tasks[1].action.status, TaskStatusDto::Done);
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
