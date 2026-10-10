@@ -18,4 +18,8 @@ describe('Tauri transport', () => {
     expect(localError('C:/private/secret/file').message).not.toContain('private');
     expect(localError({ code: 'conflict', message: 'Перезагрузите данные' }).code).toBe('conflict');
   });
+  it('explains that uncertain editor saves must be reopened before retry', () => {
+    expect(localError({ code: 'recovery_required', message: 'internal detail' }).message)
+      .toContain('Повторно откройте материал');
+  });
 });
