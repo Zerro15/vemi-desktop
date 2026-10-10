@@ -50,14 +50,19 @@ fn interactive_capture_show_confirm_search_persists_between_shell_starts() {
     // prove that canonical Markdown and its indexed search survive a process restart.
     let second = run_shell(
         &vault,
-        &format!(
-            "show {id}\nconfirm {id} \"зафиксированная память\"\nsearch \"обсудить релиз\"\nquit\n"
-        ),
+        &format!("show {id}\nconfirm {id} \"зафиксированная память\"\nquit\n"),
         false,
     );
     assert!(second.contains("обсудить релиз до пятницы"));
     assert!(second.contains("зафиксированная память"));
     assert!(second.contains("Планёрка команды"));
+
+    // Search runs in its own restarted process so its result cannot be satisfied by
+    // the preceding show or confirm output.
+    let search = run_shell(&vault, "search \"обсудить релиз\"\nquit\n", true);
+    let short_id: String = id.chars().take(8).collect();
+    assert!(search.contains(&format!("[text] {short_id} — Планёрка команды")));
+    assert!(!search.contains("пусто"));
 
     let persisted = run_shell(&vault, &format!("show {id}\nquit\n"), true);
     assert!(persisted.contains("зафиксированная память"));
