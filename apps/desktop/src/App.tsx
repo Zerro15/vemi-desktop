@@ -23,6 +23,7 @@ export function App({ api }: { api: VemiApi }) {
   const [view, setView] = useState<View>('Главная');
   const [items, setItems] = useState<MaterialDto[]>([]);
   const [selected, setSelected] = useState<MaterialDto | null>(null);
+  const selectedRef = useRef<MaterialDto | null>(null);
   const [error, setError] = useState<CommandError | null>(null);
   const [draft, setDraft, draftFailed] = useDraft('vemi.capture.v1', { title: '', body: '', url: '' });
   const [welcome, setWelcome] = useDraft('vemi.welcome.v1', { seen: false });
@@ -44,6 +45,10 @@ export function App({ api }: { api: VemiApi }) {
   const registerEditorFlush = useCallback((flush: () => Promise<boolean>) => { editorFlush.current = flush; }, []);
   const registerEditorCanonicalFlush = useCallback((flush: (() => Promise<number | null>) | null) => { editorCanonicalFlush.current = flush; }, []);
   const registerEditorRebase = useCallback((rebase: ((material: MaterialDto) => Promise<boolean>) | null) => { editorRebase.current = rebase; }, []);
+  const selectMaterial = useCallback((material: MaterialDto | null) => {
+    selectedRef.current = material;
+    setSelected(material);
+  }, []);
   const invalidatePendingOperation = useCallback(() => ++opening.current, []);
   const finishCloseAttempt = useCallback((current: number) => { if (current === opening.current) setBusy(false); }, []);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -57,12 +62,12 @@ export function App({ api }: { api: VemiApi }) {
           return;
         }
         if (current !== opening.current) return;
-        setView(v); setOffset(0); setSelected(null); setItems([]); setNext(null); setError(null); setNotice('');
+        setView(v); setOffset(0); selectMaterial(null); setItems([]); setNext(null); setError(null); setNotice('');
       } finally {
         if (current === opening.current) setBusy(false);
       }
     })();
-  }, []);
+  }, [selectMaterial]);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
     if (view === 'Настройки') return;
@@ -89,7 +94,7 @@ export function App({ api }: { api: VemiApi }) {
               if (current === opening.current) setError({ code: 'storage', message: 'Черновик заметки не сохранён. Карточка остаётся открытой.' });
               return;
             }
-            if (current === opening.current) setSelected(null);
+            if (current === opening.current) selectMaterial(null);
           } finally {
             if (current === opening.current) setBusy(false);
           }
@@ -97,7 +102,7 @@ export function App({ api }: { api: VemiApi }) {
       }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [navigate, selected]);
+  }, [navigate, selected, selectMaterial]);
   useEffect(() => {
     let active = true;
     let remove: (() => void) | undefined;
@@ -118,16 +123,27 @@ export function App({ api }: { api: VemiApi }) {
   useEffect(() => {
     let active = true;
     let remove: (() => void)[] = [];
+    let materialFetchGeneration = 0;
     void api.subscribe(() => {
       if (!active) return;
       void refresh();
-      const id = selected?.id;
-      if (id) void api.getMaterial(id).then(material => { if (active) setSelected(material); }).catch(e => { if (active) setError(localError(e)); });
+      const id = selectedRef.current?.id;
+      if (id) {
+        const current = ++materialFetchGeneration;
+        void api.getMaterial(id).then(material => {
+          const latest = selectedRef.current;
+          if (!active || current !== materialFetchGeneration || !latest || latest.id !== id || material.id !== id || material.revision < latest.revision) return;
+          selectMaterial(material);
+        }).catch(e => {
+          const latest = selectedRef.current;
+          if (active && current === materialFetchGeneration && latest?.id === id) setError(localError(e));
+        });
+      }
     }, e => { if (active) setError(localError(e)); })
       .then(fns => { if (active) remove = fns; else fns.forEach(fn => fn()); })
       .catch(e => { if (active) setError(localError(e)); });
     return () => { active = false; remove.forEach(fn => fn()); };
-  }, [api, refresh, selected?.id]);
+  }, [api, refresh, selected?.id, selectMaterial]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
     const current = ++opening.current;
     setBusy(true); setError(null); setNotice('');
@@ -148,7 +164,7 @@ export function App({ api }: { api: VemiApi }) {
         if (current === opening.current) setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
       }
       if (current !== opening.current) return;
-      setSelected(material.deletedAt ? null : material);
+      selectMaterial(material.deletedAt ? null : material);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
@@ -167,7 +183,7 @@ export function App({ api }: { api: VemiApi }) {
       }
       if (current !== opening.current) return;
       const m = await api.getMaterial(id);
-      if (current === opening.current) setSelected(m);
+      if (current === opening.current) selectMaterial(m);
     } catch (e) { if (current === opening.current) setError(localError(e)); }
     finally { if (current === opening.current) setBusy(false); }
   }
@@ -224,12 +240,12 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>}
     </main>
-    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={selectMaterial}
       registerEditorFlush={registerEditorFlush}
       registerEditorCanonicalFlush={registerEditorCanonicalFlush}
       registerEditorRebase={registerEditorRebase}
       invalidatePendingOperation={invalidatePendingOperation}
       finishCloseAttempt={finishCloseAttempt}
-      close={() => { opening.current++; setBusy(false); setSelected(null); }} report={e => setError(localError(e))} />}
+      close={() => { opening.current++; setBusy(false); selectMaterial(null); }} report={e => setError(localError(e))} />}
   </div>;
 }

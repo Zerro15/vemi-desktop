@@ -63,6 +63,37 @@ function existingActions(count: number) {
   }));
 }
 describe('Alpha local desktop UI', () => {
+  it('ignores an older material:changed fetch that resolves after a newer revision', async () => {
+    const { api, user } = await captured();
+    const editor = screen.getByTestId('markdown-editor');
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('unsaved editor buffer');
+    fireEvent.change(screen.getByLabelText('Название материала'), { target: { value: 'unsaved metadata draft' } });
+
+    const older = structuredClone(api.items[0]);
+    older.revision = 2;
+    older.metadata.title = 'older canonical title';
+    older.body = 'older canonical body';
+    const newer = structuredClone(api.items[0]);
+    newer.revision = 3;
+    newer.metadata.title = 'newer canonical title';
+    newer.body = 'newer canonical body';
+    const pending: Array<{ id: string; resolve: (material: MaterialDto) => void }> = [];
+    api.getMaterial = vi.fn((id: string) => new Promise<MaterialDto>(resolve => pending.push({ id, resolve })));
+
+    act(() => { api.changed(); api.changed(); });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending.map(request => request.id)).toEqual([materialId, materialId]);
+    await act(async () => { pending[1].resolve(newer); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('3'));
+    await act(async () => { pending[0].resolve(older); await Promise.resolve(); });
+
+    expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('3');
+    expect(screen.getByRole('heading', { name: 'newer canonical title' })).toBeTruthy();
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('unsaved metadata draft');
+    expect(screen.getByTestId('markdown-editor').textContent).toContain('unsaved editor buffer');
+  });
   it('canonically saves the current editor body before a same-card metadata mutation', async () => {
     const { api, user } = await captured();
     const editor = await screen.findByTestId('markdown-editor');
