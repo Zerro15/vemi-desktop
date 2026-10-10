@@ -77,32 +77,44 @@ function toActionInput(action: ActionWithDates): ActionInput {
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
-export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush }: {
+export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
   registerEditorFlush?: (flush: () => Promise<boolean>) => void;
+  registerEditorCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
 }) {
   const saved = () => ({ title: m.metadata.title, category: m.metadata.category, project: m.metadata.project,
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
     actionKind: 'task' as ActionInput['kind'], actionTitle: '', revision: m.revision });
   const [draft, setDraft, failed] = useDraft(`vemi.material.${m.id}`, saved());
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [discarding, setDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState(false);
   const [closeBlocked, setCloseBlocked] = useState(false);
   const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
+  const editorDiscard = useRef<(() => Promise<boolean>) | null>(null);
   const registerFlush = useCallback((flush: () => Promise<boolean>) => {
     editorFlush.current = flush;
     registerEditorFlush?.(flush);
   }, [registerEditorFlush]);
+  const registerDiscard = useCallback((discard: (() => Promise<boolean>) | null) => {
+    editorDiscard.current = discard;
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
-  const mutation = { id: m.id, expectedRevision: draft.revision };
+  const mutation = () => ({ id: m.id, expectedRevision: draftRef.current.revision });
   const editorCanonicalSaved = useCallback((previousRevision: number, revision: number) => {
-    if (draft.revision === previousRevision) setDraft({ ...draft, revision });
-  }, [draft, setDraft]);
+    if (draftRef.current.revision === previousRevision) {
+      const nextDraft = { ...draftRef.current, revision };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+    }
+  }, [setDraft]);
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
   const suggestions = m.analysis.suggestedActions;
   const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
@@ -126,8 +138,8 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   async function save(confirm = false) {
     if (confirm && actionLimitExceeded) return;
     const result = await operate(() => confirm
-      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: selection.actions })
-      : api.updateMaterial({ ...mutation, metadata }));
+      ? api.confirmMaterial({ ...mutation(), text: draft.memory, metadata, actions: selection.actions })
+      : api.updateMaterial({ ...mutation(), metadata }));
     if (result) setDraft({ ...draft, revision: result.revision, actionTitle: confirm ? '' : draft.actionTitle });
   }
   async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
@@ -138,25 +150,31 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   }
   async function discard() {
     try {
+      if (editorDiscard.current && !(await editorDiscard.current())) {
+        setDiscardError(true);
+        return;
+      }
       const fresh = await api.getMaterial(m.id);
       refreshed(fresh);
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
         actionKind: 'task', actionTitle: '', revision: fresh.revision });
+      setDiscardError(false);
       setSuggestionDraft({ choices: {} });
       setDiscarding(false);
-    } catch (e) { report(e); }
+    } catch (e) { setDiscardError(true); report(e); }
   }
   return <aside aria-label="Материал" data-material-id={m.id} data-revision={m.revision}>
     <button className="close-detail" onClick={() => void requestClose()}>Закрыть карточку</button>
     {closeBlocked && <p role="alert" className="error">Черновик заметки не удалось надёжно сохранить. Скопируйте текст перед закрытием карточки.</p>}
+    {discardError && <p role="alert" className="error">Не удалось загрузить сохранённую версию. Текст заметки не изменён; повторите попытку.</p>}
     <p className="eyebrow">{kinds[m.kind]} · {date(m.createdAt)} · На устройстве</p>
     <h2 ref={heading} tabIndex={-1}>{m.metadata.title}</h2>
     {m.kind === 'pdf' && <p role="status" className="hint">{pdfTextStatus}</p>}
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
-    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>
@@ -202,7 +220,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     <details><summary>Другие действия</summary><button disabled={busy} onClick={() => setDiscarding(true)}>Загрузить сохранённую версию</button>
       {discarding && <div className="notice"><p>Заменить черновик последней сохранённой версией? Скопируйте нужные правки перед продолжением.</p><button onClick={() => void discard()}>Заменить черновик</button><button onClick={() => setDiscarding(false)}>Оставить черновик</button></div>}
       <button className="danger" disabled={busy} onClick={() => setDeleting(true)}>Убрать материал</button>
-      {deleting && <div className="notice"><p>Убрать материал из входящих, памяти и поиска? Исходные файлы останутся на устройстве.</p><button className="danger" disabled={busy} onClick={() => void operate(() => api.deleteMaterial(mutation))}>Да, убрать</button><button onClick={() => setDeleting(false)}>Отмена</button></div>}
+      {deleting && <div className="notice"><p>Убрать материал из входящих, памяти и поиска? Исходные файлы останутся на устройстве.</p><button className="danger" disabled={busy} onClick={() => void operate(() => api.deleteMaterial(mutation()))}>Да, убрать</button><button onClick={() => setDeleting(false)}>Отмена</button></div>}
     </details>
   </aside>;
 }

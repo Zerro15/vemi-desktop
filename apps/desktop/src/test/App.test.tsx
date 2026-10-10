@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
@@ -63,6 +63,49 @@ function existingActions(count: number) {
   }));
 }
 describe('Alpha local desktop UI', () => {
+  it('canonically saves the current editor body before a same-card metadata mutation', async () => {
+    const { api, user } = await captured();
+    const editor = await screen.findByTestId('markdown-editor');
+    const saveBody = vi.spyOn(api, 'saveEditorDocument');
+    const saveMetadata = vi.spyOn(api, 'updateMaterial');
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('body saved before metadata');
+    const title = screen.getByLabelText('Название материала');
+    fireEvent.change(title, { target: { value: 'metadata saved after body' } });
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+
+    await waitFor(() => expect(api.items[0].metadata.title).toBe('metadata saved after body'));
+    expect(saveBody).toHaveBeenCalledWith(expect.objectContaining({ body: 'body saved before metadata' }));
+    expect(saveBody.mock.invocationCallOrder[0]).toBeLessThan(saveMetadata.mock.invocationCallOrder[0]);
+    expect(api.items[0].body).toBe('body saved before metadata');
+    expect(api.items[0].revision).toBe(3);
+    expect(screen.queryByRole('alert', { name: 'Конфликт версий' })).toBeNull();
+  });
+
+  it('discards the CodeMirror buffer and cancels its pending autosave', async () => {
+    const { api, user } = await captured();
+    const editor = await screen.findByTestId('markdown-editor');
+    const saveBody = vi.spyOn(api, 'saveEditorDocument');
+    const deleteRecovery = vi.spyOn(api, 'deleteEditorRecoveryDraft');
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('text the user chose to discard');
+    await waitFor(() => expect(api.recovery.has(materialId)).toBe(true), { timeout: 2500 });
+
+    fireEvent.click(screen.getByText('Другие действия'));
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить сохранённую версию' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Заменить черновик' }));
+
+    await waitFor(() => expect(deleteRecovery).toHaveBeenCalledWith(materialId, expect.any(Number), expect.any(String)));
+    expect(screen.getByRole('complementary', { name: 'Материал' })).toBeTruthy();
+    await waitFor(() => expect(editor.textContent).toBe('offline needle'));
+    expect(api.recovery.has(materialId)).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    expect(saveBody).not.toHaveBeenCalled();
+    expect(api.items[0].body).toBe('offline needle');
+  });
+
   it('keeps an existing Detail metadata draft usable after the editor saves only the body', async () => {
     const { api, user } = await captured();
     const editor = await screen.findByTestId('markdown-editor');

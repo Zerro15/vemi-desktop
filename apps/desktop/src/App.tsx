@@ -39,7 +39,9 @@ export function App({ api }: { api: VemiApi }) {
   const generation = useRef(0);
   const opening = useRef(0);
   const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
+  const editorCanonicalFlush = useRef<(() => Promise<number | null>) | null>(null);
   const registerEditorFlush = useCallback((flush: () => Promise<boolean>) => { editorFlush.current = flush; }, []);
+  const registerEditorCanonicalFlush = useCallback((flush: (() => Promise<number | null>) | null) => { editorCanonicalFlush.current = flush; }, []);
   const searchInput = useRef<HTMLInputElement>(null);
   const navigate = useCallback((v: View) => {
     void (async () => {
@@ -112,6 +114,10 @@ export function App({ api }: { api: VemiApi }) {
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
     setBusy(true); setError(null); setNotice('');
     try {
+      if (selected && !clearCapture && editorCanonicalFlush.current && await editorCanonicalFlush.current() === null) {
+        setError({ code: 'storage', message: 'Заметку не удалось надёжно сохранить. Операция отменена, текущая карточка остаётся открытой.' });
+        return;
+      }
       if (selected && editorFlush.current && !(await editorFlush.current())) {
         setError({ code: 'storage', message: 'Черновик заметки не сохранён. Операция отменена, текущая карточка остаётся открытой.' });
         return;
@@ -192,6 +198,7 @@ export function App({ api }: { api: VemiApi }) {
     </main>
     {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={setSelected}
       registerEditorFlush={registerEditorFlush}
+      registerEditorCanonicalFlush={registerEditorCanonicalFlush}
       close={() => { opening.current++; setSelected(null); }} report={e => setError(localError(e))} />}
   </div>;
 }

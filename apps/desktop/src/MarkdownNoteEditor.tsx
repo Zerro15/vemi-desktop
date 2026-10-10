@@ -15,10 +15,12 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, readOnly = false }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerDiscard, onCanonicalSave, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
+  registerCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
+  registerDiscard?: (discard: (() => Promise<boolean>) | null) => void;
   onCanonicalSave?: (previousRevision: number, revision: number) => void;
   readOnly?: boolean;
 }) {
@@ -303,10 +305,32 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
     return true;
   }, [enqueue, persistRecovery]);
 
+  const flushCanonical = useCallback(async (): Promise<number | null> => {
+    if (conflictRef.current || (!dirty.current && recoveryRef.current && recoveryRef.current.body !== canonicalRef.current?.body)) return null;
+    while (dirty.current) {
+      const text = bufferRef.current;
+      const editSequence = sequence.current;
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+      retryCount.current = 0;
+      await enqueue(() => persistAndSave(editSequence, text));
+      if (conflictRef.current) return null;
+      if (!dirty.current) return canonicalRef.current?.revision ?? null;
+      if (editSequence === sequence.current && text === bufferRef.current) return null;
+    }
+    return canonicalRef.current?.revision ?? null;
+  }, [enqueue, persistAndSave]);
+
   useEffect(() => {
     registerFlush?.(flushRecovery);
     return () => registerFlush?.(async () => true);
   }, [flushRecovery, registerFlush]);
+
+  useEffect(() => {
+    registerCanonicalFlush?.(flushCanonical);
+    return () => registerCanonicalFlush?.(null);
+  }, [flushCanonical, registerCanonicalFlush]);
 
   const saveNow = useCallback(() => {
     if (!dirty.current || conflictRef.current) return;
@@ -322,13 +346,12 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
   const clearDraftChoice = useCallback(async () => {
     if (resolutionLock.current) return false;
     const activeConflict = conflictRef.current;
-    if (activeConflict) {
-      if (draftTimer.current) clearTimeout(draftTimer.current);
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      const nextSequence = Math.max(sequence.current, activeConflict.editSequence) + 1;
-      if (nextSequence > 0xffff_ffff) { setResolutionError(true); return false; }
-      sequence.current = nextSequence;
-    }
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+    const nextSequence = Math.max(sequence.current, activeConflict?.editSequence ?? 0) + 1;
+    if (nextSequence > 0xffff_ffff) { setResolutionError(true); return false; }
+    sequence.current = nextSequence;
     resolutionLock.current = true;
     setResolutionInProgress(true);
     setResolutionError(false);
@@ -364,6 +387,11 @@ export function MarkdownNoteEditor({ id, api, registerFlush, onCanonicalSave, re
       setResolutionInProgress(false);
     }
   }, [api, applyCanonical, enqueue, id, showState]);
+
+  useEffect(() => {
+    registerDiscard?.(clearDraftChoice);
+    return () => registerDiscard?.(null);
+  }, [clearDraftChoice, registerDiscard]);
 
   const restoreDraft = useCallback((saved: EditorRecoveryDraftDto | null) => {
     if (!saved) return;
