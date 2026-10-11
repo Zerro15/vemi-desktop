@@ -127,6 +127,7 @@ async fn vemi_command(
         CommandRequest::CaptureText(_)
             | CommandRequest::CaptureUrl(_)
             | CommandRequest::CaptureFile(_)
+            | CommandRequest::SaveEditorDocument(_)
             | CommandRequest::UpdateMaterial(_)
             | CommandRequest::DeleteMaterial(_)
             | CommandRequest::ConfirmMaterial(_)
@@ -164,6 +165,13 @@ async fn vemi_command(
             if analysis {
                 let _ = handle.emit("analysis:ready", &event);
             }
+        }
+        Ok(CommandResponse::EditorDocumentSaved(saved)) if changed => {
+            let event = MaterialChanged {
+                id: saved.id.clone(),
+                revision: saved.revision,
+            };
+            let _ = handle.emit("material:changed", &event);
         }
         Err(e) if e.code != ErrorCode::Cancelled => {
             let _ = handle.emit("error", e);

@@ -13,7 +13,7 @@ use vemi_core::{
     error::Result,
     id::Id,
     model::Material,
-    ports::{Capture, Change, MaterialRepository},
+    ports::{Capture, Change, EditorDocument, MaterialRepository},
 };
 impl MaterialRepository for Vault {
     fn capture(&self, input: Capture) -> Result<Material> {
@@ -29,6 +29,18 @@ impl MaterialRepository for Vault {
     }
     fn get(&self, id: Id) -> Result<Material> {
         Vault::get(self, id)
+    }
+    fn editor_document(&self, id: Id) -> Result<EditorDocument> {
+        Vault::editor_document(self, id)
+    }
+    fn edit_body(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        expected_source_token: &str,
+        body: String,
+    ) -> Result<EditorDocument> {
+        Vault::edit_body(self, id, expected_revision, expected_source_token, body)
     }
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         Vault::list(self, offset, limit, memory_only)

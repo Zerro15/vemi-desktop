@@ -29,6 +29,13 @@ pub trait UnitOfWork {
 
 use crate::model::{Analysis, DerivedAction, Material, Memory, Metadata, Policy};
 use std::path::PathBuf;
+#[derive(Debug, Clone)]
+pub struct EditorDocument {
+    pub material: Material,
+    /// SHA-256 of the exact canonical `source.md` bytes. This is an optimistic token,
+    /// not an atomic filesystem compare-and-swap against non-cooperating writers.
+    pub source_token: String,
+}
 pub enum Capture {
     Text {
         metadata: Metadata,
@@ -58,6 +65,14 @@ pub enum Change {
 pub trait MaterialRepository: Send + Sync {
     fn capture(&self, input: Capture) -> Result<Material>;
     fn get(&self, id: Id) -> Result<Material>;
+    fn editor_document(&self, id: Id) -> Result<EditorDocument>;
+    fn edit_body(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        expected_source_token: &str,
+        body: String,
+    ) -> Result<EditorDocument>;
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>>;
     fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>>;
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>>;

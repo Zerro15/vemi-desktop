@@ -23,6 +23,101 @@ fn capture(app: &vemi_app::App) -> MaterialDto {
 }
 
 #[test]
+fn editor_document_contract_roundtrips_token_and_reports_conflicts() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let created = capture(&app);
+    let opened = call(
+        &app,
+        json!({"command":"open_editor_document","payload":{"id":created.id}}),
+    );
+    let CommandResponse::EditorDocument(opened) = opened else {
+        panic!("expected editor document")
+    };
+    assert_eq!(opened.source_document_format, 1);
+    assert_eq!(opened.material.body, "offline needle");
+    assert_eq!(opened.source_token.len(), 64);
+    assert!(
+        opened
+            .source_token
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    );
+
+    let saved = call(
+        &app,
+        json!({"command":"save_editor_document","payload":{
+            "id":created.id,
+            "expectedRevision":opened.material.revision,
+            "expectedSourceToken":opened.source_token,
+            "body":"edited body",
+            "editSequence":7
+        }}),
+    );
+    let CommandResponse::EditorDocumentSaved(saved) = saved else {
+        panic!("expected editor save result")
+    };
+    assert_eq!(saved.id, created.id);
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.edit_sequence, 7);
+    assert_eq!(saved.source_document_format, 1);
+    assert_ne!(saved.source_token, opened.source_token);
+
+    let stale = dispatch(
+        &app,
+        request(json!({"command":"save_editor_document","payload":{
+            "id":created.id,
+            "expectedRevision":opened.material.revision,
+            "expectedSourceToken":opened.source_token,
+            "body":"stale overwrite",
+            "editSequence":8
+        }})),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict);
+
+    let current = call(
+        &app,
+        json!({"command":"open_editor_document","payload":{"id":created.id}}),
+    );
+    let CommandResponse::EditorDocument(current) = current else {
+        panic!("expected editor document")
+    };
+    assert_eq!(current.material.body, "edited body");
+    assert_eq!(current.material.revision, saved.revision);
+    assert_eq!(current.source_token, saved.source_token);
+}
+
+#[test]
+fn editor_document_contract_rejects_malformed_source_token() {
+    let d = tempfile::tempdir().unwrap();
+    let app = vemi_runtime::open(d.path()).unwrap();
+    let created = capture(&app);
+    let error = dispatch(
+        &app,
+        request(json!({"command":"save_editor_document","payload":{
+            "id":created.id,
+            "expectedRevision":created.revision,
+            "expectedSourceToken":"not-a-sha256",
+            "body":"must not save",
+            "editSequence":1
+        }})),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        material(call(
+            &app,
+            json!({"command":"get_material","payload":{"id":created.id}}),
+        ))
+        .body,
+        "offline needle"
+    );
+}
+
+#[test]
 fn material_commands_wire_roundtrip_and_memory_preservation() {
     let d = tempfile::tempdir().unwrap();
     let app = vemi_runtime::open(d.path()).unwrap();

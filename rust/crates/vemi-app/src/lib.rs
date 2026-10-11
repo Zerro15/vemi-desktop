@@ -5,8 +5,8 @@ use vemi_core::{
     id::Id,
     model::{ActionDraft, Analysis, Material, Memory, Metadata, Policy},
     ports::{
-        AnalysisLocation, AnalysisProvider, Capture, Change, Clock, MaterialRepository,
-        SyncProvider, SyncReceipt,
+        AnalysisLocation, AnalysisProvider, Capture, Change, Clock, EditorDocument,
+        MaterialRepository, SyncProvider, SyncReceipt,
     },
 };
 
@@ -45,6 +45,19 @@ impl App {
     }
     pub fn get(&self, id: Id) -> Result<Material> {
         self.repo.get(id)
+    }
+    pub fn editor_document(&self, id: Id) -> Result<EditorDocument> {
+        self.repo.editor_document(id)
+    }
+    pub fn edit_body(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        expected_source_token: &str,
+        body: String,
+    ) -> Result<EditorDocument> {
+        self.repo
+            .edit_body(id, expected_revision, expected_source_token, body)
     }
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.repo.list(offset, limit, memory_only)

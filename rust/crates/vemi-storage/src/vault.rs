@@ -2,6 +2,7 @@ use crate::db::Db;
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -79,6 +80,9 @@ struct Inner {
 
 fn io_error(_: std::io::Error) -> DomainError {
     DomainError::Storage
+}
+fn source_token(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 fn sql_error(_: rusqlite::Error) -> DomainError {
     DomainError::Storage
@@ -187,6 +191,9 @@ impl Inner {
         managed(&self.root, &format!("materials/{id}/source.md"))
     }
     fn read(&self, id: Id) -> Result<Material> {
+        self.read_with_token(id).map(|(material, _)| material)
+    }
+    fn read_with_token(&self, id: Id) -> Result<(Material, String)> {
         let path = self.source(id)?;
         let file = File::open(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -198,13 +205,15 @@ impl Inner {
         if !file.metadata().map_err(io_error)?.is_file() {
             return Err(DomainError::Corrupt);
         }
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         file.take(DOCUMENT_LIMIT + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .map_err(|_| DomainError::Corrupt)?;
-        if text.len() as u64 > DOCUMENT_LIMIT {
+        if bytes.len() as u64 > DOCUMENT_LIMIT {
             return Err(DomainError::Corrupt);
         }
+        let source_token = source_token(&bytes);
+        let text = String::from_utf8(bytes).map_err(|_| DomainError::Corrupt)?;
         let material = parse_document(&text)?;
         if material.id != id {
             return Err(DomainError::Corrupt);
@@ -216,7 +225,7 @@ impl Inner {
                 _ => return Err(DomainError::MissingOriginal),
             }
         }
-        Ok(material)
+        Ok((material, source_token))
     }
     fn write(&self, m: &Material) -> Result<()> {
         directory(&self.root, &format!("materials/{}", m.id))?;
@@ -665,6 +674,72 @@ impl Vault {
         inner.refresh()?;
         inner.read(id)
     }
+    pub fn editor_document(&self, id: Id) -> Result<vemi_core::ports::EditorDocument> {
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let (material, source_token) = inner.read_with_token(id)?;
+        if material.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if !matches!(material.kind, MaterialKind::Text | MaterialKind::Url) {
+            return Err(DomainError::NotSupported);
+        }
+        Ok(vemi_core::ports::EditorDocument {
+            material,
+            source_token,
+        })
+    }
+    pub fn edit_body(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        expected_source_token: &str,
+        body: String,
+    ) -> Result<vemi_core::ports::EditorDocument> {
+        if expected_source_token.len() != 64
+            || !expected_source_token
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(DomainError::Invalid("Неверный source token".into()));
+        }
+        let inner = self.inner.lock();
+        inner.refresh()?;
+        let (mut material, current_token) = inner.read_with_token(id)?;
+        if material.revision != expected_revision || current_token != expected_source_token {
+            return Err(DomainError::Conflict);
+        }
+        if material.deleted_at.is_some() {
+            return Err(DomainError::NotFound);
+        }
+        if !matches!(material.kind, MaterialKind::Text | MaterialKind::Url) {
+            return Err(DomainError::NotSupported);
+        }
+        material.body = body;
+        material.bump(Utc::now())?;
+        material.validate()?;
+        let new_document = document(&material)?;
+        if new_document.len() as u64 > DOCUMENT_LIMIT {
+            return Err(DomainError::Invalid("Документ слишком велик".into()));
+        }
+        let new_token = source_token(new_document.as_bytes());
+        if let Err(error) = inner.save(&material, "edit_body") {
+            // Source is canonical and may have been replaced before SQLite failed.
+            // Refresh repairs the rebuildable snapshot/FTS; clients must reread before retrying.
+            match inner.read_with_token(id) {
+                Ok((_, token)) if token == new_token => {
+                    let _ = inner.refresh();
+                    return Err(DomainError::RecoveryRequired);
+                }
+                Ok((_, token)) if token == current_token => return Err(error),
+                _ => return Err(DomainError::RecoveryRequired),
+            }
+        }
+        Ok(vemi_core::ports::EditorDocument {
+            material,
+            source_token: new_token,
+        })
+    }
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.list_filtered(offset, limit, memory_only, false)
     }
@@ -846,8 +921,319 @@ fn fault(point: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vemi_core::model::{ActionDraft, ActionKind, Memory, SyncState};
     // Keep the process-crash lifecycle test separate from repeated fault-boundary lock cycles.
     static STORAGE_PROCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn editor_body_save_preserves_material_state_and_rebuilds_search_after_reopen() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let captured = vault
+            .capture_text(
+                Metadata {
+                    title: "editor title".into(),
+                    ..Default::default()
+                },
+                "oldbodyneedle".into(),
+            )
+            .unwrap();
+        let manifest_path = d.path().join("vault.json");
+        let manifest_before = fs::read(&manifest_path).unwrap();
+        assert!(String::from_utf8_lossy(&manifest_before).contains("\"materialFormatVersion\":1"));
+        let before = vault
+            .mutate(
+                captured.id,
+                captured.revision,
+                "prepare_editor_fixture",
+                |m| {
+                    m.metadata.category = "Reference".into();
+                    m.metadata.project = "Notes".into();
+                    m.metadata.tags = vec!["preserve-me".into()];
+                    m.analysis.provider = "rules:test".into();
+                    m.confirmed = Some(Memory {
+                        text: "confirmed text remains separate".into(),
+                        metadata: m.metadata.clone(),
+                        confirmed_at: Utc::now(),
+                    });
+                    m.actions = vec![
+                        ActionDraft::new(ActionKind::Task, "preserved action")
+                            .into_action(Id::new(), m.id),
+                    ];
+                    m.policy.sync_allowed = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(before.sync_state, SyncState::Dirty);
+        let opened = vault.editor_document(before.id).unwrap();
+        assert_eq!(opened.material, before);
+
+        let saved = vault
+            .edit_body(
+                before.id,
+                opened.material.revision,
+                &opened.source_token,
+                "updatedbodyneedle".into(),
+            )
+            .unwrap();
+        let mut expected = before.clone();
+        expected.body = "updatedbodyneedle".into();
+        expected.bump(saved.material.updated_at).unwrap();
+        assert_eq!(saved.material, expected);
+        assert_eq!(saved.material.sync_state, SyncState::Dirty);
+        assert_eq!(fs::read(&manifest_path).unwrap(), manifest_before);
+        assert_eq!(
+            vault.search("updatedbodyneedle", 10).unwrap()[0].body,
+            "updatedbodyneedle"
+        );
+        let source = fs::read(vault.inner.lock().source(before.id).unwrap()).unwrap();
+        assert!(source.starts_with(b"---vemi-json\n"));
+        assert_eq!(saved.source_token, source_token(&source));
+
+        drop(vault);
+        let reopened = Vault::open(d.path()).unwrap();
+        assert_eq!(reopened.get(before.id).unwrap(), saved.material);
+        assert_eq!(
+            reopened.editor_document(before.id).unwrap().source_token,
+            saved.source_token
+        );
+        assert_eq!(
+            reopened.search("updatedbodyneedle", 10).unwrap()[0].id,
+            before.id
+        );
+    }
+
+    #[test]
+    fn editor_body_save_rejects_stale_revision_and_source_hash_without_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "editor conflict fixture".into(),
+                    ..Default::default()
+                },
+                "base body".into(),
+            )
+            .unwrap();
+        let stale = vault.editor_document(material.id).unwrap();
+        let first = vault
+            .edit_body(
+                material.id,
+                stale.material.revision,
+                &stale.source_token,
+                "first committed body".into(),
+            )
+            .unwrap();
+        assert!(matches!(
+            vault.edit_body(
+                material.id,
+                stale.material.revision,
+                &stale.source_token,
+                "stale body must not win".into()
+            ),
+            Err(DomainError::Conflict)
+        ));
+        assert_eq!(vault.get(material.id).unwrap().body, "first committed body");
+
+        // Change only JSON whitespace: same Material revision, different canonical bytes/token.
+        let path = vault.inner.lock().source(material.id).unwrap();
+        let source = fs::read_to_string(&path).unwrap();
+        let reformatted = source.replacen("{\n", "{ \n", 1);
+        assert_ne!(source, reformatted);
+        fs::write(&path, reformatted.as_bytes()).unwrap();
+        let current = vault.editor_document(material.id).unwrap();
+        assert_eq!(current.material.revision, first.material.revision);
+        assert_ne!(current.source_token, first.source_token);
+        assert!(matches!(
+            vault.edit_body(
+                material.id,
+                current.material.revision,
+                &first.source_token,
+                "stale hash must not win".into()
+            ),
+            Err(DomainError::Conflict)
+        ));
+        assert_eq!(fs::read_to_string(path).unwrap(), reformatted);
+        assert_eq!(vault.get(material.id).unwrap().body, "first committed body");
+    }
+
+    #[test]
+    fn concurrent_editor_body_saves_allow_only_one_revision_winner() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = std::sync::Arc::new(Vault::open(d.path()).unwrap());
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "concurrent editor fixture".into(),
+                    ..Default::default()
+                },
+                "starting body".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for body in ["first concurrent body", "second concurrent body"] {
+            let vault = vault.clone();
+            let barrier = barrier.clone();
+            let token = opened.source_token.clone();
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                vault.edit_body(material.id, opened.material.revision, &token, body.into())
+            }));
+        }
+        barrier.wait();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(DomainError::Conflict)))
+                .count(),
+            1
+        );
+        let current = vault.editor_document(material.id).unwrap();
+        assert!(matches!(
+            current.material.body.as_str(),
+            "first concurrent body" | "second concurrent body"
+        ));
+        assert_eq!(current.material.revision, material.revision + 1);
+    }
+
+    #[test]
+    fn editor_body_save_can_be_retried_after_recovery_required() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = Vault::open(d.path()).unwrap();
+        let material = vault
+            .capture_text(
+                Metadata {
+                    title: "editor retry fixture".into(),
+                    ..Default::default()
+                },
+                "before retry".into(),
+            )
+            .unwrap();
+        let opened = vault.editor_document(material.id).unwrap();
+        FAILURE.with(|failure| *failure.borrow_mut() = Some("index_commit".into()));
+        let interrupted = vault.edit_body(
+            material.id,
+            opened.material.revision,
+            &opened.source_token,
+            "committed source before recovery".into(),
+        );
+        FAILURE.with(|failure| *failure.borrow_mut() = None);
+        assert!(matches!(interrupted, Err(DomainError::RecoveryRequired)));
+
+        // A retry with the lost acknowledgement must conflict; rereading obtains the
+        // recovered revision/token required for the next explicit save.
+        assert!(matches!(
+            vault.edit_body(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                "stale retry must not win".into()
+            ),
+            Err(DomainError::Conflict)
+        ));
+        let recovered = vault.editor_document(material.id).unwrap();
+        assert_eq!(recovered.material.body, "committed source before recovery");
+        let retried = vault
+            .edit_body(
+                material.id,
+                recovered.material.revision,
+                &recovered.source_token,
+                "saved after recovery".into(),
+            )
+            .unwrap();
+        assert_eq!(retried.material.body, "saved after recovery");
+        assert_eq!(
+            vault.search("saved after recovery", 10).unwrap()[0].id,
+            material.id
+        );
+        drop(vault);
+        let reopened = Vault::open(d.path()).unwrap();
+        assert_eq!(reopened.get(material.id).unwrap(), retried.material);
+    }
+
+    #[test]
+    fn editor_body_save_reports_and_repairs_file_first_failures() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for (point, committed) in [
+            ("edit_body_before_source", false),
+            ("write_temp", false),
+            ("write_rename", true),
+            ("edit_body_after_source", true),
+            ("index_commit", true),
+            ("after_commit", true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let vault = Vault::open(d.path()).unwrap();
+            let material = vault
+                .capture_text(
+                    Metadata {
+                        title: "editor recovery fixture".into(),
+                        ..Default::default()
+                    },
+                    "beforefault".into(),
+                )
+                .unwrap();
+            let opened = vault.editor_document(material.id).unwrap();
+            FAILURE.with(|f| *f.borrow_mut() = Some(point.into()));
+            let result = vault.edit_body(
+                material.id,
+                opened.material.revision,
+                &opened.source_token,
+                "afterfault".into(),
+            );
+            FAILURE.with(|f| *f.borrow_mut() = None);
+            let error = result.unwrap_err();
+            if committed {
+                assert!(
+                    matches!(error, DomainError::RecoveryRequired),
+                    "{point}: {error:?}"
+                );
+            } else {
+                assert!(matches!(error, DomainError::Storage), "{point}: {error:?}");
+            }
+            // Every later read refreshes the rebuildable SQLite/FTS index from source.md.
+            let actual = vault.editor_document(material.id).unwrap();
+            assert_eq!(
+                actual.material.body,
+                if committed {
+                    "afterfault"
+                } else {
+                    "beforefault"
+                }
+            );
+            assert_eq!(
+                vault
+                    .search(
+                        if committed {
+                            "afterfault"
+                        } else {
+                            "beforefault"
+                        },
+                        10
+                    )
+                    .unwrap()[0]
+                    .body,
+                actual.material.body,
+                "{point}"
+            );
+            drop(vault);
+            let reopened = Vault::open(d.path()).unwrap();
+            assert_eq!(
+                reopened.get(material.id).unwrap().body,
+                actual.material.body,
+                "{point}"
+            );
+        }
+    }
 
     #[test]
     fn storage_recovery_fault_boundaries_restart_without_silent_loss() {
@@ -901,6 +1287,20 @@ mod tests {
         let vault = Vault::open(root).unwrap();
         FAILURE.with(|f| *f.borrow_mut() = Some(point));
         CRASH.with(|c| c.set(true));
+        if std::env::var("VEMI_CRASH_TEST_ACTION").as_deref() == Ok("edit_body") {
+            let id: Id = std::env::var("VEMI_CRASH_TEST_MATERIAL_ID")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let opened = vault.editor_document(id).unwrap();
+            let _ = vault.edit_body(
+                id,
+                opened.material.revision,
+                &opened.source_token,
+                "body after interrupted editor save".into(),
+            );
+            panic!("injection point was not reached");
+        }
         let _ = vault.capture_text(
             Metadata {
                 title: "after crash".into(),
@@ -940,6 +1340,77 @@ mod tests {
             if committed {
                 assert_eq!(items[0].body, "body survives interrupted create");
             }
+        }
+    }
+
+    #[test]
+    fn editor_body_save_recovers_after_process_termination_at_replace_boundaries() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
+        for (point, committed) in [
+            ("edit_body_before_source", false),
+            ("write_temp", false),
+            ("write_rename", true),
+            ("edit_body_after_source", true),
+            ("index_commit", true),
+            ("after_commit", true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let vault = Vault::open(d.path()).unwrap();
+            let material = vault
+                .capture_text(
+                    Metadata {
+                        title: "editor process recovery fixture".into(),
+                        ..Default::default()
+                    },
+                    "body before interrupted save".into(),
+                )
+                .unwrap();
+            drop(vault);
+
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "vault::tests::storage_recovery_crash_subprocess_child",
+                ])
+                .env("VEMI_CRASH_TEST_VAULT", d.path())
+                .env("VEMI_CRASH_TEST_POINT", point)
+                .env("VEMI_CRASH_TEST_ACTION", "edit_body")
+                .env("VEMI_CRASH_TEST_MATERIAL_ID", material.id.to_string())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(91), "{point}");
+
+            let reopened = Vault::open(d.path()).unwrap();
+            let actual = reopened.get(material.id).unwrap();
+            assert_eq!(
+                actual.body,
+                if committed {
+                    "body after interrupted editor save"
+                } else {
+                    "body before interrupted save"
+                },
+                "{point}"
+            );
+            assert_eq!(
+                actual.revision,
+                material.revision + u32::from(committed),
+                "{point}"
+            );
+            assert_eq!(
+                reopened
+                    .search(
+                        if committed {
+                            "body after interrupted editor save"
+                        } else {
+                            "body before interrupted save"
+                        },
+                        10
+                    )
+                    .unwrap()[0]
+                    .id,
+                material.id,
+                "{point}"
+            );
         }
     }
     #[test]
@@ -982,6 +1453,7 @@ mod tests {
     }
     #[test]
     fn storage_recovery_failed_scan_never_applies_partial_index() {
+        let _process_guard = STORAGE_PROCESS_TEST_LOCK.lock().unwrap();
         for point in ["scan", "parse", "scan_apply", "scan_commit"] {
             let d = tempfile::tempdir().unwrap();
             let v = Vault::open(d.path()).unwrap();

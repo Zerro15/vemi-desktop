@@ -65,14 +65,14 @@ CodeMirror buffer
 
 | Поле | Что версионирует | Текущее/следующее значение |
 | --- | --- | --- |
-| `vault.json.materialFormatVersion` | Схему и семантику доменного Material, общую для Vault. По контексту PR #52 версия `2` включает `TaskStatus::Done`. | Оставить `2`; YAML-переход сам по себе её не меняет. Увеличивать только при несовместимом изменении Material schema/semantics. |
+| `vault.json.materialFormatVersion` | Схему и семантику доменного Material, общую для Vault. На `main` после merge PR #54 текущее значение — `1`; открытый PR #52 не меняет это состояние. | В PR 1 сохранить значение из текущего Vault без изменения. YAML-переход сам по себе его не меняет. Увеличивать только при реальном несовместимом изменении Material schema/semantics. |
 | `sourceDocumentFormat` | Способ сериализации конкретного `materials/<UUID>/source.md`; это версия документа, не доменной модели. | Текущий `1` распознаётся по `---vemi-json`. Будущий `2` — стандартный YAML front matter + Markdown body. Для v2 явно записывать `vemi.sourceDocumentFormat: 2`; не использовать неоднозначное `vemi.formatVersion`. Если Material уже содержит поле `formatVersion`, оно остаётся частью Material schema, не source-document marker. |
 
-Один Vault может иметь `materialFormatVersion: 2` и одновременно source documents формата 1 и 2. Новый код сначала декодирует sourceDocumentFormat в доменный Material schema, валидирует Material invariants, затем использует обычный storage path. Добавление YAML-представления не означает изменение `Material` и не переводит `TaskStatus::Done` в другое состояние. Если потребуется несовместимое изменение полей/семантики Material, его версия независимо станет 3; все конвертеры обязаны сохранять task status и остальные состояния.
+Один Vault может иметь неизменную версию Material schema и одновременно source documents формата 1 и 2. Новый код сначала декодирует sourceDocumentFormat в текущую доменную модель Material, валидирует её invariants, затем использует обычный storage path. Добавление YAML-представления не означает изменение `Material`. Если когда-либо потребуется несовместимое изменение полей/семантики Material, его версия меняется отдельно; все конвертеры обязаны сохранять существующие поля и состояния.
 
 ### Формат редактора (sourceDocumentFormat 2 proposal)
 
-Только отдельный будущий этап может конвертировать один Material в стандартный Markdown с YAML front matter. Body после closing `---` — обычный Markdown. Пользовательские свойства title/category/project/tags находятся на верхнем уровне, Vemi-служебное состояние — в зарезервированном namespace `vemi`. В этом namespace есть `sourceDocumentFormat: 2`; он содержит остальные поля того же Material schema 2. Не дублировать body внутри front matter или SQLite как источник истины. PR 1 и PR 2 ниже обязаны продолжать читать и писать только текущий v1 без YAML-зависимости и migration.
+Только отдельный будущий этап может конвертировать один Material в стандартный Markdown с YAML front matter. Body после closing `---` — обычный Markdown. Пользовательские свойства title/category/project/tags находятся на верхнем уровне, Vemi-служебное состояние — в зарезервированном namespace `vemi`. В этом namespace есть `sourceDocumentFormat: 2`; он содержит остальные поля текущей Material schema. Не дублировать body внутри front matter или SQLite как источник истины. PR 1 и PR 2 ниже обязаны продолжать читать и писать только текущий v1 без YAML-зависимости и migration.
 
 ```markdown
 ---
@@ -99,11 +99,11 @@ vemi:
 ### Совместимость, смешанный Vault и безопасный откат
 
 - PR #54 не меняет ни `vault.json.materialFormatVersion`, ни формат `source.md`. Открытие старого Vault не выполняет migration.
-- Будущий reader нового приложения поддерживает Material schema 2 и оба `sourceDocumentFormat` независимо. В mixed Vault каждый source-файл определяется отдельно: v1 — по префиксу `---vemi-json`; v2 — по стандартному front matter и `vemi.sourceDocumentFormat: 2`.
-- `vault.json.materialFormatVersion` не переиспользуется для YAML и не повышается из-за YAML. При неизвестной версии Material schema приложение отказывает в открытии/repair с ясной ошибкой, не опускает `TaskStatus::Done` и не переписывает Vault.
-- Приложение, которое понимает Material schema 2, но не sourceDocumentFormat 2, должно вернуть `unsupported_source_document_format` и оставить source как есть. Старое приложение, которое не понимает schema 2, отказывает по `materialFormatVersion` ещё до записи. Нельзя пытаться починить неизвестный формат как повреждённый документ.
-- Только после отдельного design/interoperability gate будущий converter может мигрировать по одному source-файлу: сделать и проверить backup исходных bytes + SHA-256, декодировать в Material schema 2, проверить полный round-trip (включая status задачи, ID/actions, даты, metadata и policy), атомарно заменить файл. Manifest Material schema остаётся `2`.
-- Откат сериализации v2 → v1 повторно кодирует **тот же Material schema 2** в `---vemi-json`; он не понижает `materialFormatVersion` и не теряет Done. Для отката на бинарник, не поддерживающий Material schema 2, одного v1 source backup недостаточно: нужен полный согласованный backup Vault, содержащий schema-2 данные, и бинарник, способный их читать. Никогда не снижать manifest до 1, чтобы обойти проверку старого приложения.
+- Будущий reader нового приложения поддерживает Material schema из manifest и оба `sourceDocumentFormat` независимо. В mixed Vault каждый source-файл определяется отдельно: v1 — по префиксу `---vemi-json`; v2 — по стандартному front matter и `vemi.sourceDocumentFormat: 2`.
+- `vault.json.materialFormatVersion` не переиспользуется для YAML и не повышается из-за YAML. При неизвестной версии Material schema приложение отказывает в открытии/repair с ясной ошибкой и не переписывает Vault.
+- Приложение, которое понимает Material schema текущего Vault, но не `sourceDocumentFormat` 2, должно вернуть `unsupported_source_document_format` и оставить source как есть. Старое приложение, которое не понимает schema из manifest, отказывает до записи. Нельзя пытаться починить неизвестный формат как повреждённый документ.
+- Только после отдельного design/interoperability gate будущий converter может мигрировать по одному source-файлу: сделать и проверить backup исходных bytes + SHA-256, декодировать в Material schema из manifest, проверить полный round-trip (включая все текущие fields, IDs/actions, даты, metadata и policy), атомарно заменить файл. Manifest Material schema остаётся без изменения.
+- Откат сериализации v2 → v1 повторно кодирует **тот же Material schema** в `---vemi-json`; он не понижает `materialFormatVersion`. Для отката на бинарник, не поддерживающий текущую Material schema, одного v1 source backup недостаточно: нужен полный согласованный backup Vault и бинарник, способный его читать. Никогда не снижать manifest, чтобы обойти проверку старого приложения.
 - Converter проверяет результат до replace и сохраняет резервную копию; ошибка до replace оставляет текущий source. Ошибка после replace восстанавливает его из проверенной копии или открывает текущую canonical версию и rebuild индекса. Не менять `.md` расширение и managed UUID directory.
 
 ## 3. API Rust / React
@@ -152,11 +152,11 @@ vemi:
 
 ### PR 1 — безопасное редактирование Markdown body
 
-- Сохранить текущий `---vemi-json` document format и Material schema 2; YAML dependency, schema migration и UI editor library не добавлять.
+- Сохранить текущий `---vemi-json` document format и Material schema, поддерживаемую `main` (сейчас `materialFormatVersion: 1`); YAML dependency, schema migration и UI editor library не добавлять.
 - Добавить Rust API/DTO для чтения и изменения только `Material.body` у поддерживаемых text/URL Material. Использовать существующий mutation/atomic storage path; перед записью проверять `expectedRevision` и `expectedSourceToken`.
-- В той же операции сохранить весь Material snapshot, увеличить revision/updatedAt штатно и обновить SQLite/FTS; не менять metadata, analysis, confirmed memory, IDs/actions, dates, Task status, policy, sync state или source identity.
+- В той же операции сохранить весь Material snapshot, увеличить revision/updatedAt штатно и обновить SQLite/FTS; сохранить metadata, analysis, confirmed memory, IDs/actions, dates, Task status, policy и source identity. Использовать штатный `Material::bump`: он оставляет sync state `Local`, если sync запрещён, и переводит его в `Dirty`, если пользователь уже разрешил sync. Не менять policy/consent и не отправлять данные в сеть.
 - Доказать, что этап помещается в текущие invariants: `Material` полностью читается через v1 parser; mutation меняет только body; существующий `Inner::save` сериализует весь проверенный Material в canonical source, затем обновляет SQLite index. Если это выявляет скрытую необходимость менять другие поля или переформатировать документ — остановиться и пересмотреть контракт, не обходить invariant.
-- Тесты: stale revision/hash conflict и неизменность source, успешная запись body, полный round-trip неизменённых полей включая TaskStatus, FTS сразу после save, reopen/restart, index rebuild из source и failure injection до/после atomic replace/SQLite commit.
+- Тесты: stale revision/hash conflict и неизменность source, успешная запись body, полный round-trip неизменённых полей включая TaskStatus, policy и ожидаемый `sync_state` из `Material::bump`, FTS сразу после save, reopen/restart, index rebuild из source и failure injection до/после atomic replace/SQLite commit.
 
 ### PR 2 — CodeMirror 6 и пользовательский редактор
 
@@ -167,7 +167,7 @@ vemi:
 
 ### PR 3 — совместимость с внешними Markdown-редакторами (отдельный migration gate)
 
-- Сначала отдельно зафиксировать sourceDocumentFormat 2 YAML schema и проверить parser/serializer interoperability в VS Code и Obsidian на synthetic/copy Vault. Включить все Material schema 2 поля, в частности `TaskStatus::Done`, actions/IDs/dates, policy и metadata.
+- Сначала отдельно зафиксировать sourceDocumentFormat 2 YAML schema и проверить parser/serializer interoperability в VS Code и Obsidian на synthetic/copy Vault. Включить все поля текущей Material schema, actions/IDs/dates, policy и metadata; не вводить изменения Material schema вместе с сериализацией.
 - Только после явного approval формата реализовать per-Material migration с проверенным backup; не менять `vault.json.materialFormatVersion`, поскольку это serialization-only change. Поддержать mixed sourceDocumentFormat 1/2 и явный отказ старого приложения от неизвестного document format без repair/write.
 - Затем добавить Rust open-with-default-app по ID для отдельной external working copy и watcher этой копии; обработать atomic rename, own-save suppression, явный CAS-backed импорт body+Metadata и conflict compare/restore. Не открывать canonical `source.md` внешней программе для записи.
 - По результатам review добавлять только необходимый watcher dependency/installer permissions. Если schema migration, Obsidian interoperability и watcher не помещаются в узкий scope или требуют независимых гарантий, разделить этот этап на отдельные PR: RFC/format+converter, затем external editor/watcher. Не сохранять лимит в три PR ценой safety.
@@ -192,7 +192,7 @@ vemi:
 - Инъекция сбоя до temp flush, до replace, после replace и при SQLite commit: исходник или последняя canonical версия остаётся читаемой; recovery draft не удаляется раньше времени.
 - После каждого успешного canonical save и после restart поиск находит обновлённый body; recovery draft до явного restore не попадает в FTS.
 - PR 1/2 rebuild index читает существующий sourceDocumentFormat 1, сохраняет IDs/revisions/actions/policies/Task status, обновляет FTS и не переписывает source.
-- Для будущего PR 3 mixed sourceDocumentFormat 1/2 rebuild index сохраняет весь Material schema 2 без потерь; backup/hash и per-file migration проверены; retry не удваивает revision.
+- Для будущего PR 3 mixed sourceDocumentFormat 1/2 rebuild index сохраняет весь Material schema из manifest без потерь; backup/hash и per-file migration проверены; retry не удваивает revision.
 - Invalid YAML, неизвестный `sourceDocumentFormat` или `materialFormatVersion`, duplicate/invalid front matter, oversized file, read-only disk и simultaneous edit не приводят к молчаливому truncate/overwrite.
 - PR 3 metadata tests: допустимые `title`/`category`/`project`/`tags` импортируются вместе с body через один CAS mutation; invalid values, неизвестные поля и попытка изменить reserved `vemi` fields отклоняются с сохранением external copy. При одновременной Vemi metadata edit весь import конфликтует, ни одно поле не затирается молча.
 
