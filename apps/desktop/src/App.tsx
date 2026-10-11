@@ -10,6 +10,10 @@ const views: View[] = ['Главная', 'Входящие', 'Память', 'П
 export const kinds = { text: 'Текст', url: 'Ссылка', pdf: 'PDF', image: 'Изображение', file: 'Файл' };
 export const date = (value: string) => new Date(value).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 function metadata(title: string): MetadataDto { return { title, category: '', project: '', tags: [] }; }
+function sameMetadata(left: MetadataDto, right: MetadataDto) {
+  return left.title === right.title && left.category === right.category && left.project === right.project
+    && left.tags.length === right.tags.length && left.tags.every((tag, index) => tag === right.tags[index]);
+}
 function excerpt(m: MaterialDto, query: string) {
   const text = m.confirmed?.text || m.body || m.analysis.summary || m.originalName || m.url || '';
   const at = query ? text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase()) : -1;
@@ -171,15 +175,23 @@ export function App({ api }: { api: VemiApi }) {
       }
       if (current !== opening.current) return;
       const selectedAfterRebase = selectedRef.current;
+      let acceptedMaterial = material;
       if (selected && selectedAfterRebase?.id === material.id && selectedAfterRebase.revision > material.revision) {
-        setError({ code: 'conflict', message: 'Материал изменился во время сохранения. Загружена более новая версия; сверьте черновик перед повтором.' });
-        return;
+        if (!material.deletedAt && !selectedAfterRebase.deletedAt && sameMetadata(material.metadata, selectedAfterRebase.metadata)) {
+          // The mutation succeeded and the editor rebase observed a newer
+          // canonical revision with the same metadata. Keep that fresher DTO;
+          // Detail can safely advance its metadata CAS base to this revision.
+          acceptedMaterial = selectedAfterRebase;
+        } else {
+          setError({ code: 'conflict', message: 'Материал изменился во время сохранения. Загружена более новая версия; сверьте черновик перед повтором.' });
+          return;
+        }
       }
-      selectMaterial(material.deletedAt ? null : material);
+      selectMaterial(acceptedMaterial.deletedAt ? null : acceptedMaterial);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
-      setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
+      setNotice(acceptedMaterial.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
-      return material;
+      return acceptedMaterial;
     } catch (e) { const issue = localError(e); if (current === opening.current && issue.code !== 'cancelled') setError(issue); }
     finally { if (current === opening.current) setBusy(false); }
   }

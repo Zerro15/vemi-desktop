@@ -99,6 +99,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const metadataBaseRef = useRef<MaterialDto['metadata']>({ ...m.metadata, tags: [...m.metadata.tags] });
+  const pendingMetadataSaveRef = useRef<MaterialDto['metadata'] | null>(null);
   const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -126,9 +127,13 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   }, [setDraft]);
   const editorCanonicalRefreshed = useCallback((previousRevision: number, material: MaterialDto) => {
     // A refreshed Material may contain another writer's metadata. Keep the
-    // metadata draft on its old CAS revision unless those canonical fields are
-    // still the ones this Detail draft was based on.
-    if (sameMetadata(metadataBaseRef.current, material.metadata)) {
+    // metadata draft on its old CAS revision unless canonical fields are still
+    // the ones this draft was based on, or match the metadata mutation currently
+    // being completed by the editor rebase.
+    const pendingMetadata = pendingMetadataSaveRef.current;
+    if (sameMetadata(metadataBaseRef.current, material.metadata)
+      || (pendingMetadata && sameMetadata(pendingMetadata, material.metadata))) {
+      metadataBaseRef.current = { ...material.metadata, tags: [...material.metadata.tags] };
       editorCanonicalSaved(previousRevision, material.revision);
     }
     refreshed(material);
@@ -155,9 +160,12 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   }[m.pdfTextStatus];
   async function save(confirm = false) {
     if (confirm && actionLimitExceeded) return;
+    const pendingMetadata = { ...metadata, tags: [...metadata.tags] };
+    pendingMetadataSaveRef.current = pendingMetadata;
     const result = await operate(() => confirm
       ? api.confirmMaterial({ ...mutation(), text: draft.memory, metadata, actions: selection.actions })
       : api.updateMaterial({ ...mutation(), metadata }));
+    if (pendingMetadataSaveRef.current === pendingMetadata) pendingMetadataSaveRef.current = null;
     if (result) {
       metadataBaseRef.current = { ...result.metadata, tags: [...result.metadata.tags] };
       const nextDraft = { ...draftRef.current, revision: Math.max(draftRef.current.revision, result.revision), actionTitle: confirm ? '' : draftRef.current.actionTitle };

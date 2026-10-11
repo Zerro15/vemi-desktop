@@ -119,6 +119,35 @@ describe('Alpha local desktop UI', () => {
     expect(update.mock.calls.map(([request]) => request.expectedRevision)).toEqual([1, 1]);
     expect(api.items[0].metadata.title).toBe('External concurrent title');
   });
+  it('advances the metadata draft when a newer rebase includes the successful metadata mutation', async () => {
+    const { api, user } = await captured();
+    await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    const update = vi.spyOn(api, 'updateMaterial');
+    let addConcurrentBodyRevision = true;
+    api.openEditorDocument = vi.fn(async id => {
+      const fresh = structuredClone(await api.getMaterial(id));
+      if (addConcurrentBodyRevision) {
+        addConcurrentBodyRevision = false;
+        fresh.revision = 3;
+        api.items[0] = structuredClone(fresh);
+      }
+      return { material: fresh, sourceToken: `${fresh.revision}`.padStart(64, '0'), sourceDocumentFormat: 1 };
+    }) as never;
+
+    fireEvent.change(screen.getByLabelText('Название материала'), { target: { value: 'Mutation title' } });
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('3'));
+    expect(screen.getByRole('heading', { name: 'Mutation title' })).toBeTruthy();
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Mutation title');
+    expect(screen.queryByText(/Материал изменился/)).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls.map(([request]) => request.expectedRevision)).toEqual([1, 3]);
+    expect(api.items[0].metadata.title).toBe('Mutation title');
+    expect(api.items[0].revision).toBe(4);
+  });
   it('refreshes the parent and list after recovery_required without replacing user drafts', async () => {
     const { api, user } = await captured();
     const editor = await screen.findByTestId('markdown-editor');
