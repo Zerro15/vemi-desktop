@@ -1,6 +1,7 @@
 //! Rust DTO → TypeScript boundary and command dispatcher; no Tauri dependency.
 mod dto;
 mod error;
+pub mod nearby;
 use chrono::{DateTime, NaiveDate, Utc};
 pub use dto::*;
 pub use error::*;

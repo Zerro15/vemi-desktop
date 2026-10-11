@@ -1,0 +1,33 @@
+[
+  {
+    "name": "text-russian-emoji-no-title",
+    "request": {
+      "protocolVersion": 1,
+      "transferId": "018f0f2a-7b2c-7abc-8abc-1234567890ab",
+      "digestVersion": 1,
+      "payload": {
+        "kind": "text",
+        "text": "Привет 🌍",
+        "title": null
+      }
+    },
+    "encodingHex": "76656d692d6e65617262792d73656d616e7469632d7061796c6f6164000001010000000011d09fd180d0b8d0b2d0b5d18220f09f8c8d",
+    "sha256": "8261912dd28636018323e1203f81704285b1b588573f96cc85c08564a18e1f84"
+  },
+  {
+    "name": "url-russian-title-no-caption",
+    "request": {
+      "protocolVersion": 1,
+      "transferId": "018f0f2a-7b2c-7abc-8abc-1234567890ac",
+      "digestVersion": 1,
+      "payload": {
+        "kind": "url",
+        "url": "https://example.com/a?b=1",
+        "text": null,
+        "title": "Ссылка"
+      }
+    },
+    "encodingHex": "76656d692d6e65617262792d73656d616e7469632d7061796c6f616400000102010000000cd0a1d181d18bd0bbd0bad0b00000001968747470733a2f2f6578616d706c652e636f6d2f613f623d3100",
+    "sha256": "b8a0f967c538bdfe9c00b1f48a605e019cd50d5c2cc55bccba6d387f02d1104f"
+  }
+]
