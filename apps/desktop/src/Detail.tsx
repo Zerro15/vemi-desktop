@@ -118,6 +118,10 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       setDraft(nextDraft);
     }
   }, [setDraft]);
+  const editorCanonicalRecovered = useCallback((previousRevision: number, material: MaterialDto) => {
+    editorCanonicalSaved(previousRevision, material.revision);
+    refreshed(material);
+  }, [editorCanonicalSaved, refreshed]);
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
   const suggestions = m.analysis.suggestedActions;
   const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
@@ -185,7 +189,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
-    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} readOnly={busy} />}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} onCanonicalRecovery={editorCanonicalRecovered} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>

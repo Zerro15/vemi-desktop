@@ -80,6 +80,12 @@ export function App({ api }: { api: VemiApi }) {
     } catch (e) { if (current === generation.current) { setError(localError(e)); setListFailed(true); setItems([]); } }
     finally { if (current === generation.current) setLoading(false); }
   }, [api, offset, query, view]);
+  const refreshCanonicalMaterial = useCallback((material: MaterialDto) => {
+    const latest = selectedRef.current;
+    if (!latest || latest.id !== material.id || material.revision < latest.revision) return;
+    selectMaterial(material);
+    void refresh();
+  }, [refresh, selectMaterial]);
   useEffect(() => { const counter = generation; const timer = setTimeout(() => void refresh(), view === 'Поиск' ? 200 : 0); return () => { clearTimeout(timer); counter.current++; }; }, [refresh, view]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -240,7 +246,7 @@ export function App({ api }: { api: VemiApi }) {
         <div className="actions">{offset > 0 && <button disabled={loading} onClick={() => setOffset(Math.max(0, offset - 30))}>Назад</button>}{next !== null && view !== 'Поиск' && <button disabled={loading} onClick={() => setOffset(next)}>Следующая страница</button>}</div>
       </section>}
     </main>
-    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={selectMaterial}
+    {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={refreshCanonicalMaterial}
       registerEditorFlush={registerEditorFlush}
       registerEditorCanonicalFlush={registerEditorCanonicalFlush}
       registerEditorRebase={registerEditorRebase}

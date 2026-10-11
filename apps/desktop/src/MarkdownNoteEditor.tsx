@@ -15,7 +15,7 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, readOnly = false }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, onCanonicalRecovery, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
@@ -23,6 +23,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   registerRebase?: (rebase: ((material: EditorDocumentDto['material']) => Promise<boolean>) | null) => void;
   registerDiscard?: (discard: (() => Promise<boolean>) | null) => void;
   onCanonicalSave?: (previousRevision: number, revision: number) => void;
+  onCanonicalRecovery?: (previousRevision: number, material: EditorDocumentDto['material']) => void;
   readOnly?: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -43,6 +44,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   const [editorGeneration, setEditorGeneration] = useState(0);
 
   const mounted = useRef(false);
+  const mountGeneration = useRef(0);
   const sequence = useRef(0);
   const canonicalRef = useRef<Canonical | null>(null);
   const draftBaseRef = useRef<Canonical | null>(null);
@@ -59,6 +61,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   const retryCount = useRef(0);
   const onCanonicalSaveRef = useRef(onCanonicalSave);
   onCanonicalSaveRef.current = onCanonicalSave;
+  const onCanonicalRecoveryRef = useRef(onCanonicalRecovery);
+  onCanonicalRecoveryRef.current = onCanonicalRecovery;
 
   const showState = useCallback((state: SaveState) => { if (mounted.current) setSaveState(state); }, []);
   const applyCanonical = useCallback((value: Canonical) => {
@@ -66,6 +70,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   }, []);
 
   useEffect(() => {
+    const generation = ++mountGeneration.current;
     mounted.current = true;
     let active = true;
     void (async () => {
@@ -115,6 +120,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     return () => {
       active = false;
       mounted.current = false;
+      mountGeneration.current = generation + 1;
       if (draftTimer.current) clearTimeout(draftTimer.current);
       if (saveTimer.current) clearTimeout(saveTimer.current);
       if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -218,10 +224,17 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     } catch (error) {
       if (isErrorCode(error, 'conflict') || isErrorCode(error, 'recovery_required')) {
         try {
-          const latest = canonical(await api.openEditorDocument(id));
+          // A successful open rereads the canonical source after Rust has refreshed
+          // the rebuildable SQLite/FTS index. Do not report recovered/saved until it
+          // completes, and do not publish a late result after this editor closes.
+          const generation = mountGeneration.current;
+          const latestDocument = await api.openEditorDocument(id);
+          if (!mounted.current || generation !== mountGeneration.current) return;
+          const latest = canonical(latestDocument);
           applyCanonical(latest);
           if (latest.body === body && isErrorCode(error, 'recovery_required')) {
             onCanonicalSaveRef.current?.(base.revision, latest.revision);
+            onCanonicalRecoveryRef.current?.(base.revision, latestDocument.material);
             draftBaseRef.current = latest;
             if (editSequence === sequence.current && body === bufferRef.current) {
               dirty.current = false;

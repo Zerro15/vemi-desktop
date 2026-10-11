@@ -143,6 +143,69 @@ describe('Markdown note editor autosave and recovery', () => {
     expect(drafts.size).toBe(0);
   });
 
+  it('publishes a recovered canonical material only after reread confirms index recovery', async () => {
+    const { api, material } = setup({ body: '' });
+    let resolveRecovery: ((document: { material: MaterialDto; sourceToken: string; sourceDocumentFormat: number }) => void) | undefined;
+    let openCount = 0;
+    api.openEditorDocument = vi.fn(() => {
+      openCount++;
+      if (openCount === 1) return Promise.resolve({ material: structuredClone(material), sourceToken: '1'.padStart(64, '0'), sourceDocumentFormat: 1 });
+      return new Promise(resolve => { resolveRecovery = resolve; });
+    }) as never;
+    api.saveEditorDocument = vi.fn(async (request: { body: string }) => {
+      material.body = request.body;
+      material.metadata.title = 'Canonical title after recovery';
+      material.revision = 2;
+      throw { code: 'recovery_required', message: 'index recovery required' };
+    }) as never;
+    const onCanonicalRecovery = vi.fn();
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} onCanonicalRecovery={onCanonicalRecovery} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('recovered body');
+    await waitFor(() => expect(resolveRecovery).toBeDefined(), { timeout: 2500 });
+
+    expect(onCanonicalRecovery).not.toHaveBeenCalled();
+    expect(screen.getByText('Сохраняется')).toBeTruthy();
+    const canonical = structuredClone(material);
+    resolveRecovery?.({ material: canonical, sourceToken: '2'.padStart(64, '0'), sourceDocumentFormat: 1 });
+
+    await screen.findByText('Сохранено');
+    expect(onCanonicalRecovery).toHaveBeenCalledOnce();
+    expect(onCanonicalRecovery).toHaveBeenCalledWith(1, expect.objectContaining({
+      id, revision: 2, body: 'recovered body', metadata: expect.objectContaining({ title: 'Canonical title after recovery' }),
+    }));
+    expect(editor.textContent).toContain('recovered body');
+  });
+
+  it('ignores a late recovery reread after the editor closes', async () => {
+    const { api, material } = setup({ body: '' });
+    let resolveRecovery: ((document: { material: MaterialDto; sourceToken: string; sourceDocumentFormat: number }) => void) | undefined;
+    let openCount = 0;
+    api.openEditorDocument = vi.fn(() => {
+      openCount++;
+      if (openCount === 1) return Promise.resolve({ material: structuredClone(material), sourceToken: '1'.padStart(64, '0'), sourceDocumentFormat: 1 });
+      return new Promise(resolve => { resolveRecovery = resolve; });
+    }) as never;
+    api.saveEditorDocument = vi.fn(async (request: { body: string }) => {
+      material.body = request.body;
+      material.revision = 2;
+      throw { code: 'recovery_required', message: 'index recovery required' };
+    }) as never;
+    const onCanonicalRecovery = vi.fn();
+    const user = userEvent.setup();
+    const rendered = render(<MarkdownNoteEditor id={id} api={api} onCanonicalRecovery={onCanonicalRecovery} />);
+    const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    await user.click(editor);
+    await user.paste('recovered body');
+    await waitFor(() => expect(resolveRecovery).toBeDefined(), { timeout: 2500 });
+    rendered.unmount();
+    resolveRecovery?.({ material: structuredClone(material), sourceToken: '2'.padStart(64, '0'), sourceDocumentFormat: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(onCanonicalRecovery).not.toHaveBeenCalled();
+  });
+
   it('flushes the newest edit generation if text changes during recovery persistence', async () => {
     const { api } = setup({ body: '' });
     const pending: Array<{ body: string; resolve: () => void }> = [];

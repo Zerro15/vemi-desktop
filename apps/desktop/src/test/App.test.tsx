@@ -94,6 +94,38 @@ describe('Alpha local desktop UI', () => {
     expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('unsaved metadata draft');
     expect(screen.getByTestId('markdown-editor').textContent).toContain('unsaved editor buffer');
   });
+  it('refreshes the parent and list after recovery_required without replacing user drafts', async () => {
+    const { api, user } = await captured();
+    const editor = await screen.findByTestId('markdown-editor');
+    const canonical = api.items[0];
+    fireEvent.change(screen.getByLabelText('Название материала'), { target: { value: 'unsaved metadata draft' } });
+    let resolveRecovery: ((document: { material: MaterialDto; sourceToken: string; sourceDocumentFormat: number }) => void) | undefined;
+    api.openEditorDocument = vi.fn(() => new Promise(resolve => { resolveRecovery = resolve; })) as never;
+    api.saveEditorDocument = vi.fn(async (request: SaveEditorDocumentRequest) => {
+      canonical.body = request.body;
+      canonical.revision = 2;
+      canonical.metadata.title = 'canonical title after recovery';
+      throw { code: 'recovery_required', message: 'index recovery required' };
+    }) as never;
+
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('canonical recovered body');
+    await waitFor(() => expect(resolveRecovery).toBeDefined(), { timeout: 2500 });
+
+    expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('1');
+    expect(screen.getByRole('heading', { name: 'offline needle' })).toBeTruthy();
+    expect(screen.getByText('Сохраняется')).toBeTruthy();
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('unsaved metadata draft');
+
+    resolveRecovery?.({ material: structuredClone(canonical), sourceToken: '2'.padStart(64, '0'), sourceDocumentFormat: 1 });
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('2'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /canonical title after recovery/ })).toBeTruthy());
+    expect(screen.getByRole('heading', { name: 'canonical title after recovery' })).toBeTruthy();
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('unsaved metadata draft');
+    expect(screen.getByTestId('markdown-editor').textContent).toContain('canonical recovered body');
+    expect(screen.getByText('Сохранено')).toBeTruthy();
+  });
   it('canonically saves the current editor body before a same-card metadata mutation', async () => {
     const { api, user } = await captured();
     const editor = await screen.findByTestId('markdown-editor');
