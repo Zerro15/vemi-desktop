@@ -2,7 +2,7 @@
 
 **Статус:** draft для архитектурной проверки; не разрешает production implementation.  
 **Scope:** передать текст или ссылку с Android на Vemi Desktop в одной локальной сети.  
-**Основные источники:** Vemi `App::capture(Capture)` и `MaterialRepository`; canonical Markdown остаётся source of truth, SQLite/FTS — производный индекс.
+**Основные источники:** текущие Vemi `App::capture(Capture)` и `MaterialRepository`; canonical Markdown остаётся source of truth для Material. Для Nearby выбран canonical transfer journal с заранее закреплённым ID; SQLite/FTS/receipt index — производные проекции. См. [reliability](nearby-reliability.md) и [ADR Nearby-001](adr/nearby-001-durable-transfer-journal.md).
 
 ## 1. Продуктовая ценность
 
@@ -31,13 +31,14 @@ Android Share target / Vemi app
           └─ Windows Tauri Nearby receiver (выключен по умолчанию)
              └─ ограниченная очередь ожидания в памяти
                 └─ пользователь: принять / отклонить
-                   └─ существующий Rust App::capture(Capture::Text | Url)
-                      └─ Markdown Material + SQLite/FTS через текущий Vault
+                   └─ будущий typed Rust App::capture_transfer
+                      └─ durable PREPARED journal → fixed-ID Markdown
+                         └─ COMMITTED journal → SQLite/FTS/receipt projection
 ```
 
 После приёма создаётся обычный неподтверждённый Material, который появляется во «Входящие». При отклонении никакая запись в Vault не выполняется. Из протокола нельзя передать filesystem path или произвольные файлы.
 
-Rust receiver должен зависеть от уже открытого application layer и вызывать `App::capture`; он не должен писать Markdown/SQLite самостоятельно, вызывать storage обходным путём или принимать команду напрямую от WebView. Новых schema и изменений Notes Editor не требуется. Действия/Tasks остаются частью обычного Material и сохраняются действующей логикой capture.
+Rust receiver должен зависеть от уже открытого application layer и вызывать будущий typed `capture_transfer`; он не должен писать Markdown/SQLite самостоятельно, вызывать storage обходным путём или принимать команды напрямую от WebView. Обычный `App::capture` не предоставляет нужной retry semantics: он может ошибиться на анализе после успешной canonical записи. Material schema v1 сохраняется, но Nearby потребует explicit opt-in Vault format/capability upgrade для journal, backup/restore и old-reader gate; массового переписывания Materials нет. Изменений Notes Editor не требуется.
 
 ### Компоненты и выбор вариантов
 
@@ -64,7 +65,9 @@ Rust receiver должен зависеть от уже открытого appli
 3. Android открывает TLS 1.3 и проверяет pin из QR до отправки данных. Клиент доказывает владение новым device key. Пользователь сравнивает короткий transcript code на обоих экранах и подтверждает новый device на Desktop и Android.
 4. Desktop сохраняет доверенную device identity. Позднее Android отправляет тип, ограниченные metadata и payload в аутентифицированном TLS запросе. Server проверяет размер, rate limits, content type, подпись/сертификат устройства, idempotency key и replay state.
 5. Входящий item попадает в ограниченную временную очередь. Desktop показывает источник, заголовок и полный текст/URL. До нажатия «Сохранить во Входящие» canonical files не меняются.
-6. «Сохранить» преобразует типизированный request в `Capture::Text` либо `Capture::Url` и вызывает `App::capture`. Ответ и Material ID связываются с transfer ID для безопасного повторного запроса. «Отклонить» уничтожает pending payload.
+6. «Сохранить» вызывает typed `capture_transfer` с semantic request. Под одним Vault writer boundary сначала durable journal закрепляет `K=(receiverGeneration, authenticatedSenderIdentity, transferId)`, исходный digest и один ID; затем публикуется source, завершается journal и обновляется index. Отдельный receipt после ordinary capture запрещён. «Отклонить» уничтожает pending payload, не создавая Material.
+
+`received/pending` подтверждает только volatile очередь; `saved` — завершённый приём с устойчивым ID. Android повторяет K с новым nonce, пока не получен saved acknowledgement или явная terminal ошибка. Same K/digest возвращает прежний ID/status; changed digest конфликтует. `recovery_required` не разрешает создать новый ID. Ни приём HTTP request, ни нажатие «Принять» сами по себе не являются durable saved ACK.
 
 Если UI закрыт, receiver выключен, network permission/firewall не разрешены или Android не может подключиться, сообщение не считается доставленным. Отправитель показывает явную ошибку и может повторить действие вручную.
 
@@ -88,7 +91,7 @@ mDNS публикует только случайный service instance ID, pro
 - Максимум body 256 KiB, только UTF-8; URL до 8 KiB; title до 512 Unicode scalar values.
 - До 4 соединений одновременно, read timeout 10 s, максимум 8 pending items и 5 отправок в минуту на устройство (burst 2). Точные значения могут быть снижены по измерениям.
 - Разрешены только `text` и `url`; закрытый enum, строгий JSON schema, reject unknown fields, отсутствие файловых имен/путей и arbitrary metadata.
-- Пер-device request nonce + timestamp + idempotency key; replay cache ограничен и очищается по TTL. Повтор успешного transfer ID возвращает ранее созданный результат, не создаёт duplicate Material.
+- Transport request nonce + timestamp имеют ограниченный replay cache с TTL. Durable journal binding K не имеет TTL и не удаляется при revoke/soft delete. Versioned semantic digest исключает JSON order/whitespace и mutable Material content. Повтор успешного K возвращает прежний результат; guarantee — at-most-once logical canonical Material creation per K при сохранной history, не global exactly-once.
 - Ошибки не возвращают Vault paths, stack traces, material body или secrets. Pairing token не пишется в лог.
 
 ## 5. Threat model
@@ -116,15 +119,16 @@ Network payload нельзя преобразовать в path, оригина�
 
 ## 6. План Windows + Android MVP
 
-1. **Protocol contract (небольшой PR):** DTO, версии, строгая сериализация, limits, idempotency, security test vectors. Без сетевого listener и Vault writes.
-2. **Desktop lifecycle/pairing (PR):** только Tauri service, выключен по умолчанию; DPAPI identity, TLS certificate pin payload, QR, explicit confirmation/revoke, firewall UX. Не менять schema Vault.
-3. **Android sender (PR):** Kotlin native app/share target, QR scan, pinning, Keystore device identity, Local Network permission explanation, text/url send. Без clipboard polling.
-4. **Desktop inbox review + capture adapter (PR):** bounded in-memory queue, preview/reject/accept, idempotent result; accept через `App::capture`; tests доказывают отсутствие записи до accept и появление обычного Inbox Material после accept/restart.
-5. **Hardening/interoperability (PR):** Windows Private/Public profile, Android 16 opt-in/Android 17 mandatory permission paths, mDNS optional discovery, router isolation/IPv6/VPN; revoke/re-pair, resource/rate limits и egress tests.
-6. **Release gate:** установить Windows artifact и Android build на реальные устройства; security review протокола; проверить backup/reopen/doctor/FTS и сообщения ошибок. Не сливать до CI и security review.
-7. **Позже отдельными PR:** iOS native, файлы/изображения/PDF, системные share-target integrations, затем отдельное решение о foreground clipboard handoff. Background clipboard sync не планируется как MVP.
+1. **Protocol contract (небольшой PR):** DTO, версии, semantic digest vectors, K/generation, received/pending/saved/conflict/recovery result states и typed repository contract. Без сетевого listener и Vault writes.
+2. **Storage reliability (отдельный PR):** journal/head, fixed-ID publication, recovery/projection, opt-in format/old-reader gate, backup/restore/doctor. Не переписывать старые Materials. Windows durability gate до receiver enablement.
+3. **Desktop lifecycle/pairing (PR):** Tauri service, выключен по умолчанию; DPAPI identity, TLS certificate pin payload, QR, explicit confirmation/revoke, firewall UX.
+4. **Android sender (PR):** Kotlin native app/share target, QR scan, pinning, Keystore device identity, Local Network permission explanation, text/url send. Без clipboard polling.
+5. **Desktop inbox review + capture adapter (PR):** bounded in-memory queue, preview/reject/accept; accept через `capture_transfer`; tests доказывают отсутствие Material до accept и сохранение binding после uncertain save/restart/rebuild.
+6. **Hardening/interoperability (PR):** Windows Private/Public profile, Android 16 opt-in/Android 17 mandatory permission paths, mDNS optional discovery, router isolation/IPv6/VPN; revoke/re-pair, resource/rate limits и egress tests.
+7. **Release gate:** установить Windows artifact и Android build на реальные устройства; security review протокола; проверить backup/reopen/doctor/FTS и native durability. Не сливать до CI и review.
+8. **Позже отдельными PR:** iOS native, файлы/изображения/PDF, системные share-target integrations, затем отдельное решение о foreground clipboard handoff. Background clipboard sync не планируется как MVP.
 
-Ориентир — 6 обязательных реализационных этапов + RFC/review; Android/iOS/файлы разнесены, чтобы не блокировать текстовый MVP.
+Ориентир — 6 небольших implementation PR + release gate и RFC/review; storage reliability — отдельная обязательная зависимость UI receiver.
 
 ## 7. Ограничения платформ
 
@@ -146,15 +150,16 @@ iOS требует native реализацию и объяснение Local Net
 
 - Правильный pin проходит; неверный pin, hostname/certificate mismatch, неизвестный/revoked client cert и неизвестное устройство отвергаются до обработки payload.
 - Pairing только при активном временном окне, одноразовом token, правильном transcript и двух пользовательских согласиях; timeout, replay, QR reuse и лимит попыток проверены.
-- Подписанный запрос принимается ровно один раз; replay nonce/transfer ID не создаёт duplicate Material; revoke срабатывает без перезапуска.
+- Transport replay отвергается; authenticated retry с новым nonce возвращает прежний scoped K result. Journal-backed creation даёт не более одного ID на K при сохранном evidence; revoke запрещает запросы, не стирая историю.
 - Malformed JSON, unknown fields/type, oversized body, path fields, long URL, invalid UTF-8, slow body, flood и concurrent connection limit безопасно отвергаются.
 - Packet capture подтверждает отсутствие payload/token в открытом виде. Network egress вне LAN отсутствует; mDNS не содержит content/device secrets.
 
 ### Product/storage
 
 - До Accept нет source Markdown, SQLite row, FTS entry или original file; Reject/timeout оставляет Vault неизменным.
-- Accept text/url вызывает существующий app capture path; материал после restart доступен во «Входящие», поиск/FTS работает, Metadata и source validation соблюдены.
+- Accept text/url вызывает будущий typed app transfer operation; Material после restart доступен во «Входящие», поиск/FTS работает, Metadata и source validation соблюдены. Late analysis failure не отменяет acceptance.
 - Повтор после потерянного ответа возвращает тот же Material result и не дублирует запись.
+- Crash между source publication, journal completion и SQLite; удаление SQLite; unknown filesystem result; source edits/soft delete; journal corruption/partial loss; old backup restore и generation change проверяются по [reliability contract](nearby-reliability.md). Process-crash tests не засчитываются как power-loss tests.
 - Невалидный URL не становится file path; протокол не может вызывать `Capture::File`.
 - Offline use, stale pairing, disable while queued, Windows sleep/wake, network change, Wi-Fi client isolation, IPv4/IPv6 и Windows firewall denial проверены.
 
@@ -166,12 +171,14 @@ iOS требует native реализацию и объяснение Local Net
 
 ## 9. Исследовательские выводы и уверенность
 
-- **GREEN:** текущий Desktop имеет Rust application API `App::capture(Capture::Text | Url)`; Tauri runtime держит App/Vault отдельно от WebView. Существующий Capture поддерживает text/url и неизменённый canonical storage flow. Evidence: `rust/crates/vemi-core/src/ports.rs`, `rust/crates/vemi-app/src/lib.rs`, `rust/crates/vemi-contract/src/lib.rs`, `apps/desktop/src-tauri/src/main.rs`.
+- **GREEN:** текущий Desktop имеет Rust application boundary и text/url capture; Tauri runtime держит App/Vault отдельно от WebView. Обычный capture не обеспечивает durable transfer identity и может ошибиться после source save. Новый typed operation требуется. Evidence: `rust/crates/vemi-app/src/lib.rs`, `rust/crates/vemi-storage/src/vault.rs`.
 - **GREEN:** native TLS pinning + одноразовый bootstrap secret + device proof реализуемы без cloud. Loopback prototype проходит успешный pin/pair/send, неверный сертификат/token, replay, отказ и revoke. Prototype не является production implementation или mobile integration test.
 - **GREEN:** Android 17 target SDK 37+ local-network protection требует runtime permission; Windows firewall defaults inbound block; browser clipboard APIs имеют secure-context/user-activation constraints (см. ссылки).
 - **YELLOW:** Windows firewall UX, DPAPI integration, Android Keystore client auth и реальная межсеточная работа ещё не собраны в продукте и нуждаются в native device tests.
 - **YELLOW:** mDNS удобен, но не является необходимым для QR MVP и может потребовать broad Android permission; первая версия может начать с QR/manual endpoint, затем добавить system-mediated discovery.
-- **RED / NOT VERIFIED:** независимый Architecture Court critique/alternative не выполнялся, потому что пользовательский scope запрещает субагентов. Это RFC для review, не окончательное security approval. Перед production implementation нужен независимый protocol/security review и реальные Windows + Android checks.
+- **GREEN (model only):** отдельный synthetic filesystem model проверяет journal reservation/recovery и SQLite rebuild. Reference-A test показывает clean provenance removal counterexample. Full evidence erasure test демонстрирует предел гарантии, а не скрывает его.
+- **YELLOW:** независимый аудит GPT-6 Sol исходного RFC вернул REVISE; этот ADR выбирает B после сравнения A/B. Свежий independent implementation review новой архитектуры не выполнялся: user scope запрещает субагентов.
+- **RED / NOT VERIFIED:** production journal/upgrade/backup/doctor, Android integration и Windows power-loss durability не реализованы и не проверены. Первый contract/digest PR допустим; receiver enablement требует storage/native gates.
 
 ## Источники
 
