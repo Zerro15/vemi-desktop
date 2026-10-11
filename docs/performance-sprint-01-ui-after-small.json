@@ -1,0 +1,285 @@
+{
+  "generatedAtUtc": "2026-10-11T15:23:43.179Z",
+  "platform": "win32",
+  "method": "Real Windows Tauri/WebView2 UI; fresh synthetic fixture per sample; UI wall times include IPC and rendering; nearest-rank p95; no external network.",
+  "observations": [
+    {
+      "materials": 100,
+      "repeat": 1,
+      "startupMs": 1176.33,
+      "initialVaultReadyMs": 86.46,
+      "inboxSwitchMs": 222.07,
+      "searchMs": 339.96,
+      "cardOpenMs": 166.33,
+      "inputToDomMs": 149.97,
+      "previewMs": 238.92,
+      "autosaveMs": 1188.16,
+      "memorySwitchMs": 240.22,
+      "restartToReadyMs": 1422.4299999999998
+    },
+    {
+      "materials": 100,
+      "repeat": 2,
+      "startupMs": 1843.21,
+      "initialVaultReadyMs": 192.08,
+      "inboxSwitchMs": 256.3,
+      "searchMs": 815.9,
+      "cardOpenMs": 274.29,
+      "inputToDomMs": 256.26,
+      "previewMs": 237.61,
+      "autosaveMs": 1296.95,
+      "memorySwitchMs": 246.74,
+      "restartToReadyMs": 1268.3000000000002
+    },
+    {
+      "materials": 100,
+      "repeat": 3,
+      "startupMs": 1655.74,
+      "initialVaultReadyMs": 120.96,
+      "inboxSwitchMs": 230.35,
+      "searchMs": 811.68,
+      "cardOpenMs": 190.55,
+      "inputToDomMs": 253.85,
+      "previewMs": 227.77,
+      "autosaveMs": 1274.88,
+      "memorySwitchMs": 228.34,
+      "restartToReadyMs": 1380.6799999999998
+    },
+    {
+      "materials": 1000,
+      "repeat": 1,
+      "startupMs": 5965.56,
+      "initialVaultReadyMs": 1291.78,
+      "inboxSwitchMs": 827.38,
+      "searchMs": 1316.71,
+      "cardOpenMs": 835.05,
+      "inputToDomMs": 1766.03,
+      "previewMs": 244.13,
+      "autosaveMs": 3308.25,
+      "memorySwitchMs": 837.01,
+      "restartToReadyMs": 2424.0699999999997
+    },
+    {
+      "materials": 1000,
+      "repeat": 2,
+      "startupMs": 5654.87,
+      "initialVaultReadyMs": 1299.46,
+      "inboxSwitchMs": 1341.93,
+      "searchMs": 1313.4,
+      "cardOpenMs": 883.28,
+      "inputToDomMs": 1769.85,
+      "previewMs": 246.4,
+      "autosaveMs": 3824.73,
+      "memorySwitchMs": 1347.64,
+      "restartToReadyMs": 2707.12
+    },
+    {
+      "materials": 1000,
+      "repeat": 3,
+      "startupMs": 5665.33,
+      "initialVaultReadyMs": 791.44,
+      "inboxSwitchMs": 1353.26,
+      "searchMs": 1313.83,
+      "cardOpenMs": 1338.4,
+      "inputToDomMs": 1260.18,
+      "previewMs": 236.04,
+      "autosaveMs": 3298.62,
+      "memorySwitchMs": 1368.71,
+      "restartToReadyMs": 2766.9700000000003
+    }
+  ],
+  "summary": [
+    {
+      "materials": 100,
+      "repetitions": 3,
+      "metrics": {
+        "startupMs": {
+          "p50": 1655.74,
+          "p95": 1843.21,
+          "samples": [
+            1176.33,
+            1655.74,
+            1843.21
+          ]
+        },
+        "initialVaultReadyMs": {
+          "p50": 120.96,
+          "p95": 192.08,
+          "samples": [
+            86.46,
+            120.96,
+            192.08
+          ]
+        },
+        "inboxSwitchMs": {
+          "p50": 230.35,
+          "p95": 256.3,
+          "samples": [
+            222.07,
+            230.35,
+            256.3
+          ]
+        },
+        "searchMs": {
+          "p50": 811.68,
+          "p95": 815.9,
+          "samples": [
+            339.96,
+            811.68,
+            815.9
+          ]
+        },
+        "cardOpenMs": {
+          "p50": 190.55,
+          "p95": 274.29,
+          "samples": [
+            166.33,
+            190.55,
+            274.29
+          ]
+        },
+        "inputToDomMs": {
+          "p50": 253.85,
+          "p95": 256.26,
+          "samples": [
+            149.97,
+            253.85,
+            256.26
+          ]
+        },
+        "previewMs": {
+          "p50": 237.61,
+          "p95": 238.92,
+          "samples": [
+            227.77,
+            237.61,
+            238.92
+          ]
+        },
+        "autosaveMs": {
+          "p50": 1274.88,
+          "p95": 1296.95,
+          "samples": [
+            1188.16,
+            1274.88,
+            1296.95
+          ]
+        },
+        "memorySwitchMs": {
+          "p50": 240.22,
+          "p95": 246.74,
+          "samples": [
+            228.34,
+            240.22,
+            246.74
+          ]
+        },
+        "restartToReadyMs": {
+          "p50": 1380.6799999999998,
+          "p95": 1422.4299999999998,
+          "samples": [
+            1268.3000000000002,
+            1380.6799999999998,
+            1422.4299999999998
+          ]
+        }
+      }
+    },
+    {
+      "materials": 1000,
+      "repetitions": 3,
+      "metrics": {
+        "startupMs": {
+          "p50": 5665.33,
+          "p95": 5965.56,
+          "samples": [
+            5654.87,
+            5665.33,
+            5965.56
+          ]
+        },
+        "initialVaultReadyMs": {
+          "p50": 1291.78,
+          "p95": 1299.46,
+          "samples": [
+            791.44,
+            1291.78,
+            1299.46
+          ]
+        },
+        "inboxSwitchMs": {
+          "p50": 1341.93,
+          "p95": 1353.26,
+          "samples": [
+            827.38,
+            1341.93,
+            1353.26
+          ]
+        },
+        "searchMs": {
+          "p50": 1313.83,
+          "p95": 1316.71,
+          "samples": [
+            1313.4,
+            1313.83,
+            1316.71
+          ]
+        },
+        "cardOpenMs": {
+          "p50": 883.28,
+          "p95": 1338.4,
+          "samples": [
+            835.05,
+            883.28,
+            1338.4
+          ]
+        },
+        "inputToDomMs": {
+          "p50": 1766.03,
+          "p95": 1769.85,
+          "samples": [
+            1260.18,
+            1766.03,
+            1769.85
+          ]
+        },
+        "previewMs": {
+          "p50": 244.13,
+          "p95": 246.4,
+          "samples": [
+            236.04,
+            244.13,
+            246.4
+          ]
+        },
+        "autosaveMs": {
+          "p50": 3308.25,
+          "p95": 3824.73,
+          "samples": [
+            3298.62,
+            3308.25,
+            3824.73
+          ]
+        },
+        "memorySwitchMs": {
+          "p50": 1347.64,
+          "p95": 1368.71,
+          "samples": [
+            837.01,
+            1347.64,
+            1368.71
+          ]
+        },
+        "restartToReadyMs": {
+          "p50": 2707.12,
+          "p95": 2766.9700000000003,
+          "samples": [
+            2424.0699999999997,
+            2707.12,
+            2766.9700000000003
+          ]
+        }
+      }
+    }
+  ]
+}

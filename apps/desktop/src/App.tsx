@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
 import packageInfo from '../package.json';
 import { localError, type VemiApi, type MaterialDto, type MetadataDto, type CommandError } from './api';
-import type { StorageResult } from '../../../bindings/types';
+import type { MaterialChanged, StorageResult } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { Detail } from './Detail';
 
@@ -43,6 +43,11 @@ export function App({ api }: { api: VemiApi }) {
   const [storageError, setStorageError] = useState('');
   const generation = useRef(0);
   const opening = useRef(0);
+  const mutationInFlight = useRef(false);
+  const mutationChangeEvents = useRef(new Map<string, MaterialChanged>());
+  const editorSavePending = useRef(new Set<string>());
+  const pendingEditorEvents = useRef(new Map<string, MaterialChanged>());
+  const changedHandler = useRef<((event: MaterialChanged) => void) | null>(null);
   const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
   const editorCanonicalFlush = useRef<(() => Promise<number | null>) | null>(null);
   const editorRebase = useRef<((material: MaterialDto) => Promise<boolean>) | null>(null);
@@ -88,8 +93,22 @@ export function App({ api }: { api: VemiApi }) {
     const latest = selectedRef.current;
     if (!latest || latest.id !== material.id || material.revision < latest.revision) return;
     selectMaterial(material);
-    void refresh();
-  }, [refresh, selectMaterial]);
+    if (view === 'Поиск') void refresh();
+    else setItems(items => items.map(item => item.id === material.id ? material : item));
+  }, [refresh, selectMaterial, view]);
+  const editorSavePendingChanged = useCallback((id: string, pending: boolean) => {
+    if (pending) {
+      editorSavePending.current.add(id);
+      return;
+    }
+    editorSavePending.current.delete(id);
+    const event = pendingEditorEvents.current.get(id);
+    if (!event) return;
+    pendingEditorEvents.current.delete(id);
+    const latest = selectedRef.current;
+    if (latest?.id === id && latest.revision >= event.revision) return;
+    changedHandler.current?.(event);
+  }, []);
   useEffect(() => { const counter = generation; const timer = setTimeout(() => void refresh(), view === 'Поиск' ? 200 : 0); return () => { clearTimeout(timer); counter.current++; }; }, [refresh, view]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -134,8 +153,20 @@ export function App({ api }: { api: VemiApi }) {
     let active = true;
     let remove: (() => void)[] = [];
     let materialFetchGeneration = 0;
-    void api.subscribe(() => {
+    const onChanged = (event: MaterialChanged) => {
       if (!active) return;
+      if (mutationInFlight.current) {
+        const previous = mutationChangeEvents.current.get(event.id);
+        if (!previous || event.revision > previous.revision) mutationChangeEvents.current.set(event.id, event);
+        return;
+      }
+      if (editorSavePending.current.has(event.id)) {
+        const previous = pendingEditorEvents.current.get(event.id);
+        if (!previous || event.revision > previous.revision) pendingEditorEvents.current.set(event.id, event);
+        return;
+      }
+      const latest = selectedRef.current;
+      if (latest?.id === event.id && latest.revision >= event.revision) return;
       void refresh();
       const id = selectedRef.current?.id;
       if (id) {
@@ -149,10 +180,12 @@ export function App({ api }: { api: VemiApi }) {
           if (active && current === materialFetchGeneration && latest?.id === id) setError(localError(e));
         });
       }
-    }, e => { if (active) setError(localError(e)); })
+    };
+    changedHandler.current = onChanged;
+    void api.subscribe(onChanged, e => { if (active) setError(localError(e)); })
       .then(fns => { if (active) remove = fns; else fns.forEach(fn => fn()); })
       .catch(e => { if (active) setError(localError(e)); });
-    return () => { active = false; remove.forEach(fn => fn()); };
+    return () => { active = false; if (changedHandler.current === onChanged) changedHandler.current = null; remove.forEach(fn => fn()); };
   }, [api, refresh, selected?.id, selectMaterial]);
   async function operate(operation: () => Promise<MaterialDto>, clearCapture = false) {
     const current = ++opening.current;
@@ -168,7 +201,11 @@ export function App({ api }: { api: VemiApi }) {
         return;
       }
       if (current !== opening.current) return;
+      mutationInFlight.current = true;
+      mutationChangeEvents.current.clear();
       const material = await operation();
+      // The operation result is canonical and the explicit refresh below covers
+      // its material:changed event. Avoid a second full Vault refresh/getMaterial.
       if (current !== opening.current) return;
       if (selected && material.id === selected.id && !material.deletedAt && editorRebase.current && !(await editorRebase.current(material))) {
         if (current === opening.current) setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
@@ -191,9 +228,30 @@ export function App({ api }: { api: VemiApi }) {
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(acceptedMaterial.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');
       await refresh();
+      mutationInFlight.current = false;
+      const unaccountedEvents = [...mutationChangeEvents.current.values()].filter(event =>
+        event.id !== material.id || event.revision > material.revision);
+      mutationChangeEvents.current.clear();
+      unaccountedEvents.forEach(event => changedHandler.current?.(event));
       return acceptedMaterial;
-    } catch (e) { const issue = localError(e); if (current === opening.current && issue.code !== 'cancelled') setError(issue); }
-    finally { if (current === opening.current) setBusy(false); }
+    } catch (e) {
+      const issue = localError(e);
+      if (mutationInFlight.current) {
+        mutationInFlight.current = false;
+        const events = [...mutationChangeEvents.current.values()];
+        mutationChangeEvents.current.clear();
+        events.forEach(event => changedHandler.current?.(event));
+      }
+      if (current === opening.current && issue.code !== 'cancelled') setError(issue);
+    } finally {
+      if (mutationInFlight.current) {
+        mutationInFlight.current = false;
+        const events = [...mutationChangeEvents.current.values()];
+        events.forEach(event => changedHandler.current?.(event));
+        mutationChangeEvents.current.clear();
+      }
+      if (current === opening.current) setBusy(false);
+    }
   }
   async function open(id: string) {
     const current = ++opening.current;
@@ -264,6 +322,7 @@ export function App({ api }: { api: VemiApi }) {
       </section>}
     </main>
     {selected && <Detail key={selected.id} material={selected} api={api} busy={busy} operate={operate} refreshed={refreshCanonicalMaterial}
+      onEditorSavePending={editorSavePendingChanged}
       registerEditorFlush={registerEditorFlush}
       registerEditorCanonicalFlush={registerEditorCanonicalFlush}
       registerEditorRebase={registerEditorRebase}

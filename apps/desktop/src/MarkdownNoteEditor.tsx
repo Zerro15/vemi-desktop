@@ -15,15 +15,16 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, onCanonicalMaterial, readOnly = false }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, onCanonicalMaterial, onSavePending, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
   registerCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
   registerRebase?: (rebase: ((material: EditorDocumentDto['material']) => Promise<boolean>) | null) => void;
   registerDiscard?: (discard: (() => Promise<boolean>) | null) => void;
-  onCanonicalSave?: (previousRevision: number, revision: number) => void;
+  onCanonicalSave?: (previousRevision: number, revision: number, body: string) => void;
   onCanonicalMaterial?: (previousRevision: number, material: EditorDocumentDto['material']) => void;
+  onSavePending?: (id: string, pending: boolean) => void;
   readOnly?: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -63,6 +64,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   onCanonicalSaveRef.current = onCanonicalSave;
   const onCanonicalMaterialRef = useRef(onCanonicalMaterial);
   onCanonicalMaterialRef.current = onCanonicalMaterial;
+  const onSavePendingRef = useRef(onSavePending);
+  onSavePendingRef.current = onSavePending;
 
   const showState = useCallback((state: SaveState) => { if (mounted.current) setSaveState(state); }, []);
   const applyCanonical = useCallback((value: Canonical) => {
@@ -200,13 +203,14 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     if (!draft) draft = await persistRecovery(editSequence, body);
     const base = canonicalRef.current;
     if (!base || editSequence !== sequence.current || conflictRef.current) return;
+    onSavePendingRef.current?.(id, true);
     try {
       const saved = await api.saveEditorDocument({
         id, body, expectedRevision: base.revision,
         expectedSourceToken: base.sourceToken, editSequence,
       });
       applyCanonical({ body, revision: saved.revision, sourceToken: saved.sourceToken });
-      onCanonicalSaveRef.current?.(base.revision, saved.revision);
+      onCanonicalSaveRef.current?.(base.revision, saved.revision, body);
       draftBaseRef.current = { body, revision: saved.revision, sourceToken: saved.sourceToken };
       if (editSequence === sequence.current && body === bufferRef.current) {
         dirty.current = false;
@@ -266,6 +270,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
           }, delay);
         }
       }
+    } finally {
+      onSavePendingRef.current?.(id, false);
     }
   }, [api, applyCanonical, enqueue, id, persistRecovery, removeDraft, showState]);
 
