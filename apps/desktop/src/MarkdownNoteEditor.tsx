@@ -339,7 +339,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   const rebaseCanonical = useCallback(async (expected: EditorDocumentDto['material']): Promise<boolean> => {
     if (!mounted.current || dirty.current || conflictRef.current) return false;
     try {
-      const fresh = canonical(await api.openEditorDocument(id));
+      const document = await api.openEditorDocument(id);
+      const fresh = canonical(document);
       if (!mounted.current || dirty.current || conflictRef.current || fresh.revision < expected.revision) return false;
       const previous = canonicalRef.current;
       applyCanonical(fresh);
@@ -349,7 +350,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
         setBuffer(fresh.body);
         setEditorGeneration(generation => generation + 1);
       }
-      if (previous && fresh.revision !== previous.revision) onCanonicalSaveRef.current?.(previous.revision, fresh.revision);
+      if (previous && fresh.revision !== previous.revision) onCanonicalMaterialRef.current?.(previous.revision, document.material);
       showState('saved');
       return true;
     } catch {

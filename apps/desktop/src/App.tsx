@@ -170,6 +170,11 @@ export function App({ api }: { api: VemiApi }) {
         if (current === opening.current) setError({ code: 'storage', message: 'Изменения сохранены, но редактор не смог обновить версию заметки. Закройте и снова откройте карточку перед дальнейшим редактированием.' });
       }
       if (current !== opening.current) return;
+      const selectedAfterRebase = selectedRef.current;
+      if (selected && selectedAfterRebase?.id === material.id && selectedAfterRebase.revision > material.revision) {
+        setError({ code: 'conflict', message: 'Материал изменился во время сохранения. Загружена более новая версия; сверьте черновик перед повтором.' });
+        return;
+      }
       selectMaterial(material.deletedAt ? null : material);
       if (clearCapture) setDraft({ title: '', body: '', url: '' });
       setNotice(material.deletedAt ? 'Материал убран из списков.' : clearCapture ? 'Сохранено на устройстве. Можно добавить детали и подтвердить в памяти.' : 'Изменения сохранены на устройстве.');

@@ -94,6 +94,31 @@ describe('Alpha local desktop UI', () => {
     expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('unsaved metadata draft');
     expect(screen.getByTestId('markdown-editor').textContent).toContain('unsaved editor buffer');
   });
+  it('keeps a newer Material read during editor rebase instead of restoring the mutation response', async () => {
+    const { api, user } = await captured();
+    await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    const update = vi.spyOn(api, 'updateMaterial');
+    api.openEditorDocument = vi.fn(async id => {
+      const fresh = structuredClone(await api.getMaterial(id));
+      fresh.revision = 3;
+      fresh.metadata.title = 'External concurrent title';
+      api.items[0] = fresh;
+      return { material: fresh, sourceToken: '3'.padStart(64, '0'), sourceDocumentFormat: 1 };
+    }) as never;
+
+    fireEvent.change(screen.getByLabelText('Название материала'), { target: { value: 'Mutation title' } });
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('3'));
+    expect(screen.getByRole('heading', { name: 'External concurrent title' })).toBeTruthy();
+    expect((screen.getByLabelText('Название материала') as HTMLInputElement).value).toBe('Mutation title');
+    expect(screen.getAllByText(/Материал изменился/).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить описание' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls.map(([request]) => request.expectedRevision)).toEqual([1, 1]);
+    expect(api.items[0].metadata.title).toBe('External concurrent title');
+  });
   it('refreshes the parent and list after recovery_required without replacing user drafts', async () => {
     const { api, user } = await captured();
     const editor = await screen.findByTestId('markdown-editor');
