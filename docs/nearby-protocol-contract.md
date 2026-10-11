@@ -20,7 +20,9 @@ The JSON object is strict and UTF-8 encoded:
 - `{"kind":"text","text":"...","title":null|string}`
 - `{"kind":"url","url":"https://...","text":null|string,"title":null|string}`
 
-The URL must pass Vemi's existing HTTP(S) URL validation, including no credentials. Text/title are exact Unicode strings; text must be non-empty. NUL is rejected. Limits are 256 KiB for the entire JSON request, 128 KiB per text/caption, 4 KiB per URL and 1 KiB for title, measured as UTF-8 bytes. Unknown and duplicate fields are rejected. Sender identity and receiver generation come only from authenticated local context; requests have no Material ID, path, metadata map, nonce, timestamp or transport headers. The only sender metadata included in this version is the optional title.
+The URL must pass Vemi's existing HTTP(S) URL validation, including no credentials. Text must be non-empty; text and title are exact Unicode strings and NUL is rejected. If title is `null`, the Desktop receiver supplies its own valid Material title before capture. If title is present, it must satisfy Vemi `Metadata::validate`: not blank after Rust Unicode whitespace trimming, no more than 200 Unicode scalar values, and no Unicode control characters. Nearby additionally rejects Unicode line/paragraph separators U+2028/U+2029 so the title stays single-line. Valid title bytes are preserved exactly, including surrounding whitespace; the digest does not trim them. The scalar bound implies at most 800 UTF-8 bytes for a valid title, and both limits are checked. Kotlin must count code points (not UTF-16 code units), use the exact Unicode White_Space ranges `0009–000D`, `0020`, `0085`, `00A0`, `1680`, `2000–200A`, `2028–2029`, `202F`, `205F`, `3000`, and reject Unicode General Category Cc plus U+2028/U+2029.
+
+Other limits are 256 KiB for the entire JSON request, 128 KiB per text/caption and 4 KiB per URL, measured as UTF-8 bytes. Unknown and duplicate fields are rejected. Sender identity and receiver generation come only from authenticated local context; requests have no Material ID, path, metadata map, nonce, timestamp or transport headers. The only sender metadata included in this version is the optional title.
 
 ## Digest v1 bytes
 
@@ -33,7 +35,7 @@ SHA-256 hashes the following bytes, with no JSON serialization involved:
 5. Text: 32-bit big-endian UTF-8 byte length and exact bytes.
 6. URL: same length-prefixed URL bytes, then optional caption using the same optional-string encoding.
 
-There is no Unicode normalization, URL normalization, trimming or case folding. A composed character and its decomposed spelling have different digests. Text and URL variants always differ. The digest covers the original accepted sender payload/title and is unaffected by later Material edits. Transport nonce, timestamp, signature, JSON field order, whitespace and HTTP metadata are outside the semantic payload. Each field has an explicit tag or length, preventing ambiguous concatenation.
+There is no Unicode normalization, URL normalization, trimming or case folding. A composed character and its decomposed spelling have different digests. Text and URL variants always differ. The digest covers the exact original accepted sender payload/title and is unaffected by later Material edits. Title validation changes the accepted input domain but does not change digest v1 encoding or any existing vector. Transport nonce, timestamp, signature, JSON field order, whitespace and HTTP metadata are outside the semantic payload. Each field has an explicit tag or length, preventing ambiguous concatenation.
 
 `TransferStatus` values are `pending_acceptance`, `saved`, `deleted` and `recovery_required`. `TransferError` has stable codes including `invalid_request`, `unsupported_protocol_version`, `unsupported_digest_version`, `payload_too_large`, `transfer_id_conflict`, `recovery_required` and `sender_not_authorized`; only invalid-request errors carry a diagnostic detail.
 
@@ -42,5 +44,7 @@ Unsupported protocol or digest versions fail closed. The fixed Kotlin-portable v
 ## Retry binding
 
 The storage key is `K = (receiverGeneration, authenticatedSenderIdentity, transferId)`. Generation is a canonical UUID; sender identity is the lowercase SHA-256 fingerprint of the authenticated stable sender key. A retry with the same K, digest version and digest is the same semantic request. The same K with a different digest is `TransferIdConflict`. A different authenticated identity or generation is a different K. Binding K/digest to a Material ID and making that binding durable belongs to a later storage implementation; this contract alone does not provide at-most-once persistence.
+
+`TransferRequest::parse_json` is the only public constructor for opaque `ValidatedTransferRequest`; its fields are private. A future storage entry point must require this validated type, not raw `TransferRequest`/`SemanticPayload`. Directly constructed public `SemanticPayload` values re-run the same validation when encoded or hashed. Raw `TransferRequest` can be deserialized directly with Serde, but no public conversion to the storage type exists; this also prevents bypassing the wire-size check.
 
 Existing Tauri command DTOs and generated UI bindings are unchanged. This module is a separate network contract and is not registered in the command dispatcher.

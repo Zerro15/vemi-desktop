@@ -13,7 +13,8 @@ pub const DIGEST_VERSION_1: u16 = 1;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_TEXT_BYTES: usize = 128 * 1024;
 pub const MAX_URL_BYTES: usize = 4 * 1024;
-pub const MAX_TITLE_BYTES: usize = 1024;
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_TITLE_BYTES: usize = MAX_TITLE_CHARS * 4;
 
 const DIGEST_DOMAIN: &[u8] = b"vemi-nearby-semantic-payload\0";
 
@@ -118,10 +119,53 @@ impl TransferKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransferRequest {
-    pub protocol_version: u16,
-    pub transfer_id: TransferId,
-    pub digest_version: DigestVersion,
-    pub payload: SemanticPayload,
+    protocol_version: u16,
+    transfer_id: TransferId,
+    digest_version: DigestVersion,
+    payload: SemanticPayload,
+}
+
+/// Type-state boundary for callers that will hand a request to storage.
+/// Its fields are private and it can only be created by full validation.
+/// ```compile_fail
+/// use vemi_contract::nearby::ValidatedTransferRequest;
+/// let _request = ValidatedTransferRequest {};
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedTransferRequest {
+    transfer_id: TransferId,
+    digest_version: DigestVersion,
+    payload: SemanticPayload,
+}
+
+impl ValidatedTransferRequest {
+    pub fn transfer_id(&self) -> &TransferId {
+        &self.transfer_id
+    }
+
+    pub fn digest_version(&self) -> DigestVersion {
+        self.digest_version
+    }
+
+    pub fn payload(&self) -> &SemanticPayload {
+        &self.payload
+    }
+
+    pub fn payload_digest(&self) -> Result<PayloadDigest, TransferError> {
+        self.payload.digest(self.digest_version)
+    }
+
+    pub fn transfer_key(
+        &self,
+        receiver_generation: ReceiverGeneration,
+        authenticated_sender: SenderIdentity,
+    ) -> TransferKey {
+        TransferKey::new(
+            receiver_generation,
+            authenticated_sender,
+            self.transfer_id.clone(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,40 +297,28 @@ pub enum TransferError {
 }
 
 impl TransferRequest {
-    pub fn parse_json(bytes: &[u8]) -> Result<Self, TransferError> {
+    pub fn parse_json(bytes: &[u8]) -> Result<ValidatedTransferRequest, TransferError> {
         if bytes.len() > MAX_REQUEST_BYTES {
             return Err(TransferError::PayloadTooLarge);
         }
         let request: Self = serde_json::from_slice(bytes)
             .map_err(|error| TransferError::InvalidRequest(error.to_string()))?;
-        request.validate()?;
-        Ok(request)
+        request.validate()
     }
 
-    pub fn validate(&self) -> Result<(), TransferError> {
+    fn validate(self) -> Result<ValidatedTransferRequest, TransferError> {
         if self.protocol_version != PROTOCOL_VERSION {
             return Err(TransferError::UnsupportedProtocolVersion);
         }
         if self.digest_version != DigestVersion::V1 {
             return Err(TransferError::UnsupportedDigestVersion);
         }
-        self.payload.validate()
-    }
-
-    pub fn payload_digest(&self) -> Result<PayloadDigest, TransferError> {
-        self.payload.digest(self.digest_version)
-    }
-
-    pub fn transfer_key(
-        &self,
-        receiver_generation: ReceiverGeneration,
-        authenticated_sender: SenderIdentity,
-    ) -> TransferKey {
-        TransferKey::new(
-            receiver_generation,
-            authenticated_sender,
-            self.transfer_id.clone(),
-        )
+        self.payload.validate()?;
+        Ok(ValidatedTransferRequest {
+            transfer_id: self.transfer_id,
+            digest_version: self.digest_version,
+            payload: self.payload,
+        })
     }
 }
 
@@ -388,11 +420,22 @@ fn validate_text(value: &str, limit: usize) -> Result<(), TransferError> {
 
 fn validate_title(value: Option<&str>) -> Result<(), TransferError> {
     if let Some(value) = value {
+        if value.chars().count() > MAX_TITLE_CHARS {
+            return Err(TransferError::InvalidRequest(
+                "title превышает 200 Unicode scalar values".into(),
+            ));
+        }
         if value.len() > MAX_TITLE_BYTES {
             return Err(TransferError::PayloadTooLarge);
         }
-        if value.contains('\0') {
-            return Err(TransferError::InvalidRequest("NUL в title".into()));
+        if value.trim().is_empty()
+            || value
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(TransferError::InvalidRequest(
+                "title должен быть непустым и однострочным без control characters".into(),
+            ));
         }
     }
     Ok(())

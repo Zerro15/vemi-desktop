@@ -3,7 +3,7 @@ use serde_json::Value;
 use vemi_contract::nearby::{
     DigestVersion, MAX_TEXT_BYTES, PayloadDigest, ReceiverGeneration, SemanticPayload,
     SenderIdentity, TransferBinding, TransferError, TransferId, TransferKey, TransferRequest,
-    TransferStatus,
+    TransferStatus, ValidatedTransferRequest,
 };
 
 #[derive(Deserialize)]
@@ -15,7 +15,7 @@ struct Vector {
     sha256: String,
 }
 
-fn from_json(value: &Value) -> TransferRequest {
+fn from_json(value: &Value) -> ValidatedTransferRequest {
     TransferRequest::parse_json(&serde_json::to_vec(value).unwrap()).unwrap()
 }
 
@@ -42,7 +42,7 @@ fn frozen_kotlin_vectors_match_v1_encoding_and_sha256() {
         let request = from_json(&vector.request);
         assert!(!vector.name.is_empty());
         assert_eq!(
-            hex(&request.payload.encode(DigestVersion::V1).unwrap()),
+            hex(&request.payload().encode(DigestVersion::V1).unwrap()),
             vector.encoding_hex
         );
         assert_eq!(request.payload_digest().unwrap().as_str(), vector.sha256);
@@ -84,6 +84,93 @@ fn payload_kind_content_and_allowed_title_metadata_are_digest_inputs() {
     assert_ne!(digest(&text), digest(&url));
     assert_ne!(digest(&text), digest(&titled));
     assert_ne!(digest(&text), digest(&other));
+}
+
+#[test]
+fn nearby_title_policy_matches_material_metadata_and_counts_unicode_scalars() {
+    let cases = [
+        (String::new(), false, false),
+        ("   ".to_owned(), false, false),
+        ("\u{00a0}\u{00a0}".to_owned(), false, false),
+        ("Title\ncontinued".to_owned(), false, false),
+        ("Title\rcontinued".to_owned(), false, false),
+        ("Title\u{2028}continued".to_owned(), false, true),
+        ("Title\0continued".to_owned(), false, false),
+        (" valid title ".to_owned(), true, true),
+        ("x".repeat(200), true, true),
+        ("x".repeat(201), false, false),
+        ("😀".repeat(200), true, true),
+        ("😀".repeat(201), false, false),
+        ("e\u{301}".repeat(100), true, true),
+        ("e\u{301}".repeat(101), false, false),
+    ];
+
+    for (title, expected_nearby_valid, expected_material_valid) in cases {
+        let nearby = SemanticPayload::Text {
+            text: "payload".into(),
+            title: Some(title.clone()),
+        }
+        .validate();
+        let material = vemi_core::model::Metadata {
+            title: title.clone(),
+            ..Default::default()
+        }
+        .validate();
+        assert_eq!(
+            nearby.is_ok(),
+            expected_nearby_valid,
+            "Nearby title {title:?}"
+        );
+        assert_eq!(
+            material.is_ok(),
+            expected_material_valid,
+            "Material title {title:?}"
+        );
+        assert!(
+            !nearby.is_ok() || material.is_ok(),
+            "Nearby passed invalid Material title {title:?}"
+        );
+    }
+
+    let two_hundred_emoji = "😀".repeat(200);
+    assert_eq!(two_hundred_emoji.len(), 800);
+    let accepted = SemanticPayload::Text {
+        text: "payload".into(),
+        title: Some(two_hundred_emoji),
+    };
+    assert!(accepted.digest(DigestVersion::V1).is_ok());
+
+    let with_spaces = SemanticPayload::Text {
+        text: "payload".into(),
+        title: Some(" title ".into()),
+    };
+    let trimmed = SemanticPayload::Text {
+        text: "payload".into(),
+        title: Some("title".into()),
+    };
+    assert_ne!(
+        with_spaces.digest(DigestVersion::V1).unwrap(),
+        trimmed.digest(DigestVersion::V1).unwrap()
+    );
+}
+
+#[test]
+fn public_payload_digest_revalidates_and_raw_wire_request_has_no_storage_path() {
+    let invalid = SemanticPayload::Text {
+        text: "payload".into(),
+        title: Some("\n".into()),
+    };
+    assert!(matches!(
+        invalid.digest(DigestVersion::V1),
+        Err(TransferError::InvalidRequest(_))
+    ));
+
+    assert!(matches!(
+        TransferRequest::parse_json(
+            r#"{"protocolVersion":1,"transferId":"018f0f2a-7b2c-7abc-8abc-1234567890ab","digestVersion":1,"payload":{"kind":"text","text":"payload","title":"\n"}}"#.as_bytes()
+        ),
+        Err(TransferError::InvalidRequest(_))
+    ));
 }
 
 #[test]
@@ -183,7 +270,7 @@ fn unicode_is_exact_utf8_without_normalization() {
 fn version_and_transfer_id_conflicts_are_explicit() {
     let request = TransferRequest::parse_json(br#"{"protocolVersion":1,"transferId":"018f0f2a-7b2c-7abc-8abc-1234567890ab","digestVersion":1,"payload":{"kind":"text","text":"x","title":null}}"#).unwrap();
     assert_eq!(
-        request.payload.digest(DigestVersion::from_raw(2)),
+        request.payload().digest(DigestVersion::from_raw(2)),
         Err(TransferError::UnsupportedDigestVersion)
     );
     let wrong_version = br#"{"protocolVersion":1,"transferId":"018f0f2a-7b2c-7abc-8abc-1234567890ab","digestVersion":2,"payload":{"kind":"text","text":"x","title":null}}"#;
@@ -236,7 +323,7 @@ fn encoding_length_prefixes_prevent_ambiguous_concatenation() {
 
 #[test]
 fn sender_context_scopes_key_and_transfer_status_is_stable() {
-    let request: TransferRequest = serde_json::from_str(r#"{"protocolVersion":1,"transferId":"018f0f2a-7b2c-7abc-8abc-1234567890ab","digestVersion":1,"payload":{"kind":"text","text":"x","title":null}}"#).unwrap();
+    let request = TransferRequest::parse_json(r#"{"protocolVersion":1,"transferId":"018f0f2a-7b2c-7abc-8abc-1234567890ab","digestVersion":1,"payload":{"kind":"text","text":"x","title":null}}"#.as_bytes()).unwrap();
     let generation = ReceiverGeneration::parse("018f0f2a-7b2c-7abc-8abc-1234567890aa").unwrap();
     let first = request.transfer_key(
         generation.clone(),
