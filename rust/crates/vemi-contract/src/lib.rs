@@ -10,7 +10,7 @@ use vemi_core::{
     error::DomainError,
     id::Id,
     model::ActionDraft,
-    ports::{Capture, EditorDocument},
+    ports::{Capture, EditorDocument, EditorRecoveryDraft},
 };
 fn id(value: &str) -> Result<Id, CommandError> {
     value
@@ -40,6 +40,19 @@ fn editor_document(document: EditorDocument) -> EditorDocumentDto {
         material: Box::new(document.material.into()),
         source_token: document.source_token,
         source_document_format: 1,
+    }
+}
+fn editor_recovery_draft(draft: EditorRecoveryDraft) -> EditorRecoveryDraftDto {
+    EditorRecoveryDraftDto {
+        material_id: draft.material_id.to_string(),
+        body: draft.body,
+        base_revision: draft.base_revision,
+        base_source_token: draft.base_source_token,
+        edit_sequence: draft.edit_sequence,
+        modified_at: draft
+            .modified_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        draft_token: draft.draft_token,
     }
 }
 fn parse_date(value: &str) -> Result<NaiveDate, CommandError> {
@@ -98,6 +111,43 @@ pub fn dispatch(
                     edit_sequence: r.edit_sequence,
                     source_document_format: 1,
                 },
+            ));
+        }
+        CommandRequest::GetEditorRecoveryDraft(r) => {
+            let draft = app
+                .editor_recovery_draft(id(&r.id)?)?
+                .map(editor_recovery_draft);
+            return Ok(CommandResponse::EditorRecoveryDraft(draft));
+        }
+        CommandRequest::SaveEditorRecoveryDraft(r) => {
+            source_token(&r.base_source_token)?;
+            if r.edit_sequence == 0 {
+                return Err(
+                    DomainError::Invalid("Edit sequence должна быть положительной".into()).into(),
+                );
+            }
+            let draft = app.save_editor_recovery_draft(
+                id(&r.id)?,
+                revision(r.base_revision)?,
+                &r.base_source_token,
+                r.edit_sequence,
+                r.body,
+            )?;
+            return Ok(CommandResponse::EditorRecoveryDraftSaved(
+                editor_recovery_draft(draft),
+            ));
+        }
+        CommandRequest::DeleteEditorRecoveryDraft(r) => {
+            source_token(&r.draft_token)?;
+            if r.edit_sequence == 0 {
+                return Err(
+                    DomainError::Invalid("Edit sequence должна быть положительной".into()).into(),
+                );
+            }
+            let deleted =
+                app.delete_editor_recovery_draft(id(&r.id)?, r.edit_sequence, &r.draft_token)?;
+            return Ok(CommandResponse::EditorRecoveryDraftDeleted(
+                EditorRecoveryDraftDeletedDto { deleted },
             ));
         }
         CommandRequest::ListMaterials(r) => {

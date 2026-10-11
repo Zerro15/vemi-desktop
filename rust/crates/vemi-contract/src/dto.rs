@@ -289,6 +289,22 @@ pub struct SaveEditorDocumentRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveEditorRecoveryDraftRequest {
+    pub id: String,
+    pub base_revision: u32,
+    pub base_source_token: String,
+    pub edit_sequence: u32,
+    pub body: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteEditorRecoveryDraftRequest {
+    pub id: String,
+    pub edit_sequence: u32,
+    pub draft_token: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfirmRequest {
     pub id: String,
     pub expected_revision: u32,
@@ -346,6 +362,9 @@ pub enum CommandRequest {
     GetMaterial(IdRequest),
     OpenEditorDocument(IdRequest),
     SaveEditorDocument(SaveEditorDocumentRequest),
+    GetEditorRecoveryDraft(IdRequest),
+    SaveEditorRecoveryDraft(SaveEditorRecoveryDraftRequest),
+    DeleteEditorRecoveryDraft(DeleteEditorRecoveryDraftRequest),
     ListMaterials(ListRequest),
     UpdateMaterial(UpdateRequest),
     DeleteMaterial(MutationRequest),
@@ -382,6 +401,22 @@ pub struct EditorDocumentSavedDto {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct EditorRecoveryDraftDto {
+    pub material_id: String,
+    pub body: String,
+    pub base_revision: u32,
+    pub base_source_token: String,
+    pub edit_sequence: u32,
+    pub modified_at: String,
+    pub draft_token: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorRecoveryDraftDeletedDto {
+    pub deleted: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct PolicySnapshot {
     pub id: String,
     pub revision: u32,
@@ -409,6 +444,9 @@ pub enum CommandResponse {
     Material(Box<MaterialDto>),
     EditorDocument(EditorDocumentDto),
     EditorDocumentSaved(EditorDocumentSavedDto),
+    EditorRecoveryDraft(Option<EditorRecoveryDraftDto>),
+    EditorRecoveryDraftSaved(EditorRecoveryDraftDto),
+    EditorRecoveryDraftDeleted(EditorRecoveryDraftDeletedDto),
     Materials(MaterialPage),
     Policy(PolicySnapshot),
     Status(StatusDto),

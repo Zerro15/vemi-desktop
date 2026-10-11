@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { VemiApi, MaterialDto, ActionInput } from './api';
 import type { OriginalInfo } from '../../../bindings/types';
 import { useDraft } from './drafts';
 import { kinds, date } from './App';
+import { MarkdownNoteEditor } from './MarkdownNoteEditor';
 
 type ActionWithDates = Pick<ActionInput, 'kind' | 'title' | 'due' | 'start' | 'end' | 'confidence' | 'evidence'>;
 const MAX_ACTIONS = 100;
@@ -76,22 +77,67 @@ function toActionInput(action: ActionWithDates): ActionInput {
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
-export function Detail({ material: m, api, busy, operate, close, report, refreshed }: {
+function sameMetadata(left: MaterialDto['metadata'], right: MaterialDto['metadata']) {
+  return left.title === right.title && left.category === right.category && left.project === right.project
+    && left.tags.length === right.tags.length && left.tags.every((tag, index) => tag === right.tags[index]);
+}
+
+export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase, invalidatePendingOperation, finishCloseAttempt }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
+  invalidatePendingOperation?: () => number;
+  finishCloseAttempt?: (generation: number) => void;
+  registerEditorFlush?: (flush: () => Promise<boolean>) => void;
+  registerEditorCanonicalFlush?: (flush: (() => Promise<number | null>) | null) => void;
+  registerEditorRebase?: (rebase: ((material: MaterialDto) => Promise<boolean>) | null) => void;
 }) {
   const saved = () => ({ title: m.metadata.title, category: m.metadata.category, project: m.metadata.project,
     tags: m.metadata.tags.join(', '), memory: m.confirmed?.text ?? m.body,
     actionKind: 'task' as ActionInput['kind'], actionTitle: '', revision: m.revision });
   const [draft, setDraft, failed] = useDraft(`vemi.material.${m.id}`, saved());
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const metadataBaseRef = useRef<MaterialDto['metadata']>({ ...m.metadata, tags: [...m.metadata.tags] });
+  const pendingMetadataSaveRef = useRef<MaterialDto['metadata'] | null>(null);
   const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [discarding, setDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState(false);
+  const [closeBlocked, setCloseBlocked] = useState(false);
+  const editorFlush = useRef<(() => Promise<boolean>) | null>(null);
+  const editorDiscard = useRef<(() => Promise<boolean>) | null>(null);
+  const registerFlush = useCallback((flush: () => Promise<boolean>) => {
+    editorFlush.current = flush;
+    registerEditorFlush?.(flush);
+  }, [registerEditorFlush]);
+  const registerDiscard = useCallback((discard: (() => Promise<boolean>) | null) => {
+    editorDiscard.current = discard;
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
-  const mutation = { id: m.id, expectedRevision: draft.revision };
+  const mutation = () => ({ id: m.id, expectedRevision: draftRef.current.revision });
+  const editorCanonicalSaved = useCallback((previousRevision: number, revision: number) => {
+    if (draftRef.current.revision === previousRevision) {
+      const nextDraft = { ...draftRef.current, revision };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+    }
+  }, [setDraft]);
+  const editorCanonicalRefreshed = useCallback((previousRevision: number, material: MaterialDto) => {
+    // A refreshed Material may contain another writer's metadata. Keep the
+    // metadata draft on its old CAS revision unless canonical fields are still
+    // the ones this draft was based on, or match the metadata mutation currently
+    // being completed by the editor rebase.
+    const pendingMetadata = pendingMetadataSaveRef.current;
+    if (sameMetadata(metadataBaseRef.current, material.metadata)
+      || (pendingMetadata && sameMetadata(pendingMetadata, material.metadata))) {
+      metadataBaseRef.current = { ...material.metadata, tags: [...material.metadata.tags] };
+      editorCanonicalSaved(previousRevision, material.revision);
+    }
+    refreshed(material);
+  }, [editorCanonicalSaved, refreshed]);
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
   const suggestions = m.analysis.suggestedActions;
   const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
@@ -114,31 +160,57 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   }[m.pdfTextStatus];
   async function save(confirm = false) {
     if (confirm && actionLimitExceeded) return;
+    const pendingMetadata = { ...metadata, tags: [...metadata.tags] };
+    pendingMetadataSaveRef.current = pendingMetadata;
     const result = await operate(() => confirm
-      ? api.confirmMaterial({ ...mutation, text: draft.memory, metadata, actions: selection.actions })
-      : api.updateMaterial({ ...mutation, metadata }));
-    if (result) setDraft({ ...draft, revision: result.revision, actionTitle: confirm ? '' : draft.actionTitle });
+      ? api.confirmMaterial({ ...mutation(), text: draft.memory, metadata, actions: selection.actions })
+      : api.updateMaterial({ ...mutation(), metadata }));
+    if (pendingMetadataSaveRef.current === pendingMetadata) pendingMetadataSaveRef.current = null;
+    if (result) {
+      metadataBaseRef.current = { ...result.metadata, tags: [...result.metadata.tags] };
+      const nextDraft = { ...draftRef.current, revision: Math.max(draftRef.current.revision, result.revision), actionTitle: confirm ? '' : draftRef.current.actionTitle };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+    }
   }
   async function inspect() { try { setOriginal(await api.inspectOriginal(m.id)); } catch (e) { report(e); } }
+  async function requestClose() {
+    const generation = invalidatePendingOperation?.() ?? 0;
+    let stored = false;
+    try { stored = await editorFlush.current?.() ?? true; }
+    catch (e) { report(e); }
+    finally { finishCloseAttempt?.(generation); }
+    if (stored) close();
+    else setCloseBlocked(true);
+  }
   async function discard() {
     try {
+      if (editorDiscard.current && !(await editorDiscard.current())) {
+        setDiscardError(true);
+        return;
+      }
       const fresh = await api.getMaterial(m.id);
+      metadataBaseRef.current = { ...fresh.metadata, tags: [...fresh.metadata.tags] };
       refreshed(fresh);
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
         actionKind: 'task', actionTitle: '', revision: fresh.revision });
+      setDiscardError(false);
       setSuggestionDraft({ choices: {} });
       setDiscarding(false);
-    } catch (e) { report(e); }
+    } catch (e) { setDiscardError(true); report(e); }
   }
   return <aside aria-label="Материал" data-material-id={m.id} data-revision={m.revision}>
-    <button className="close-detail" onClick={close}>Закрыть карточку</button>
+    <button className="close-detail" onClick={() => void requestClose()}>Закрыть карточку</button>
+    {closeBlocked && <p role="alert" className="error">Черновик заметки не удалось надёжно сохранить. Скопируйте текст перед закрытием карточки.</p>}
+    {discardError && <p role="alert" className="error">Не удалось загрузить сохранённую версию. Текст заметки не изменён; повторите попытку.</p>}
     <p className="eyebrow">{kinds[m.kind]} · {date(m.createdAt)} · На устройстве</p>
     <h2 ref={heading} tabIndex={-1}>{m.metadata.title}</h2>
     {m.kind === 'pdf' && <p role="status" className="hint">{pdfTextStatus}</p>}
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} onCanonicalMaterial={editorCanonicalRefreshed} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>
@@ -184,7 +256,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     <details><summary>Другие действия</summary><button disabled={busy} onClick={() => setDiscarding(true)}>Загрузить сохранённую версию</button>
       {discarding && <div className="notice"><p>Заменить черновик последней сохранённой версией? Скопируйте нужные правки перед продолжением.</p><button onClick={() => void discard()}>Заменить черновик</button><button onClick={() => setDiscarding(false)}>Оставить черновик</button></div>}
       <button className="danger" disabled={busy} onClick={() => setDeleting(true)}>Убрать материал</button>
-      {deleting && <div className="notice"><p>Убрать материал из входящих, памяти и поиска? Исходные файлы останутся на устройстве.</p><button className="danger" disabled={busy} onClick={() => void operate(() => api.deleteMaterial(mutation))}>Да, убрать</button><button onClick={() => setDeleting(false)}>Отмена</button></div>}
+      {deleting && <div className="notice"><p>Убрать материал из входящих, памяти и поиска? Исходные файлы останутся на устройстве.</p><button className="danger" disabled={busy} onClick={() => void operate(() => api.deleteMaterial(mutation()))}>Да, убрать</button><button onClick={() => setDeleting(false)}>Отмена</button></div>}
     </details>
   </aside>;
 }

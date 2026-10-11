@@ -6,7 +6,7 @@ use vemi_core::{
     model::{ActionDraft, Analysis, Material, Memory, Metadata, Policy},
     ports::{
         AnalysisLocation, AnalysisProvider, Capture, Change, Clock, EditorDocument,
-        MaterialRepository, SyncProvider, SyncReceipt,
+        EditorRecoveryDraft, MaterialRepository, SyncProvider, SyncReceipt,
     },
 };
 
@@ -58,6 +58,34 @@ impl App {
     ) -> Result<EditorDocument> {
         self.repo
             .edit_body(id, expected_revision, expected_source_token, body)
+    }
+    pub fn save_editor_recovery_draft(
+        &self,
+        id: Id,
+        base_revision: u32,
+        base_source_token: &str,
+        edit_sequence: u32,
+        body: String,
+    ) -> Result<EditorRecoveryDraft> {
+        self.repo.save_editor_recovery_draft(
+            id,
+            base_revision,
+            base_source_token,
+            edit_sequence,
+            body,
+        )
+    }
+    pub fn editor_recovery_draft(&self, id: Id) -> Result<Option<EditorRecoveryDraft>> {
+        self.repo.editor_recovery_draft(id)
+    }
+    pub fn delete_editor_recovery_draft(
+        &self,
+        id: Id,
+        expected_edit_sequence: u32,
+        expected_draft_token: &str,
+    ) -> Result<bool> {
+        self.repo
+            .delete_editor_recovery_draft(id, expected_edit_sequence, expected_draft_token)
     }
     pub fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         self.repo.list(offset, limit, memory_only)

@@ -2,6 +2,7 @@
 pub mod backup;
 pub mod db;
 pub mod diagnostics;
+mod editor_recovery;
 mod format;
 mod generator;
 mod pdf;
@@ -13,7 +14,7 @@ use vemi_core::{
     error::Result,
     id::Id,
     model::Material,
-    ports::{Capture, Change, EditorDocument, MaterialRepository},
+    ports::{Capture, Change, EditorDocument, EditorRecoveryDraft, MaterialRepository},
 };
 impl MaterialRepository for Vault {
     fn capture(&self, input: Capture) -> Result<Material> {
@@ -41,6 +42,34 @@ impl MaterialRepository for Vault {
         body: String,
     ) -> Result<EditorDocument> {
         Vault::edit_body(self, id, expected_revision, expected_source_token, body)
+    }
+    fn save_editor_recovery_draft(
+        &self,
+        id: Id,
+        base_revision: u32,
+        base_source_token: &str,
+        edit_sequence: u32,
+        body: String,
+    ) -> Result<EditorRecoveryDraft> {
+        Vault::save_editor_recovery_draft(
+            self,
+            id,
+            base_revision,
+            base_source_token,
+            edit_sequence,
+            body,
+        )
+    }
+    fn editor_recovery_draft(&self, id: Id) -> Result<Option<EditorRecoveryDraft>> {
+        Vault::editor_recovery_draft(self, id)
+    }
+    fn delete_editor_recovery_draft(
+        &self,
+        id: Id,
+        expected_edit_sequence: u32,
+        expected_draft_token: &str,
+    ) -> Result<bool> {
+        Vault::delete_editor_recovery_draft(self, id, expected_edit_sequence, expected_draft_token)
     }
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>> {
         Vault::list(self, offset, limit, memory_only)
