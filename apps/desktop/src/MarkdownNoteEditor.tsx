@@ -233,7 +233,6 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
           const latest = canonical(latestDocument);
           applyCanonical(latest);
           if (latest.body === body && isErrorCode(error, 'recovery_required')) {
-            onCanonicalSaveRef.current?.(base.revision, latest.revision);
             onCanonicalMaterialRef.current?.(base.revision, latestDocument.material);
             draftBaseRef.current = latest;
             if (editSequence === sequence.current && body === bufferRef.current) {
@@ -429,7 +428,6 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
       if (!cleared) setResolutionError(true);
       else if (mounted.current && reread.material) {
         const previousRevision = reread.previousRevision ?? reread.material.revision;
-        onCanonicalSaveRef.current?.(previousRevision, reread.material.revision);
         onCanonicalMaterialRef.current?.(previousRevision, reread.material);
         showState('saved');
       }

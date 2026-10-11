@@ -77,6 +77,11 @@ function toActionInput(action: ActionWithDates): ActionInput {
     end: action.end, confidence: action.confidence, evidence: action.evidence };
 }
 
+function sameMetadata(left: MaterialDto['metadata'], right: MaterialDto['metadata']) {
+  return left.title === right.title && left.category === right.category && left.project === right.project
+    && left.tags.length === right.tags.length && left.tags.every((tag, index) => tag === right.tags[index]);
+}
+
 export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase, invalidatePendingOperation, finishCloseAttempt }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
@@ -93,6 +98,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   const [draft, setDraft, failed] = useDraft(`vemi.material.${m.id}`, saved());
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const metadataBaseRef = useRef<MaterialDto['metadata']>({ ...m.metadata, tags: [...m.metadata.tags] });
   const [suggestionDraft, setSuggestionDraft, suggestionDraftFailed] = useDraft<SuggestionDraft>(`vemi.material.${m.id}.suggestions.v1`, { choices: {} });
   const [original, setOriginal] = useState<OriginalInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -119,7 +125,12 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     }
   }, [setDraft]);
   const editorCanonicalRefreshed = useCallback((previousRevision: number, material: MaterialDto) => {
-    editorCanonicalSaved(previousRevision, material.revision);
+    // A refreshed Material may contain another writer's metadata. Keep the
+    // metadata draft on its old CAS revision unless those canonical fields are
+    // still the ones this Detail draft was based on.
+    if (sameMetadata(metadataBaseRef.current, material.metadata)) {
+      editorCanonicalSaved(previousRevision, material.revision);
+    }
     refreshed(material);
   }, [editorCanonicalSaved, refreshed]);
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
@@ -148,6 +159,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
       ? api.confirmMaterial({ ...mutation(), text: draft.memory, metadata, actions: selection.actions })
       : api.updateMaterial({ ...mutation(), metadata }));
     if (result) {
+      metadataBaseRef.current = { ...result.metadata, tags: [...result.metadata.tags] };
       const nextDraft = { ...draftRef.current, revision: Math.max(draftRef.current.revision, result.revision), actionTitle: confirm ? '' : draftRef.current.actionTitle };
       draftRef.current = nextDraft;
       setDraft(nextDraft);
@@ -170,6 +182,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
         return;
       }
       const fresh = await api.getMaterial(m.id);
+      metadataBaseRef.current = { ...fresh.metadata, tags: [...fresh.metadata.tags] };
       refreshed(fresh);
       setDraft({ title: fresh.metadata.title, category: fresh.metadata.category, project: fresh.metadata.project,
         tags: fresh.metadata.tags.join(', '), memory: fresh.confirmed?.text ?? fresh.body,
