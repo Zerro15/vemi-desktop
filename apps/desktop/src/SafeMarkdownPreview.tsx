@@ -1,4 +1,4 @@
-import { useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
 import type { VemiApi } from './api';
@@ -50,7 +50,12 @@ export function renderSafeMarkdown(source: string) {
 }
 
 export function SafeMarkdownPreview({ source, api }: { source: string; api: VemiApi }) {
-  const html = useMemo(() => renderSafeMarkdown(source), [source]);
+  const [previewSource, setPreviewSource] = useState(source);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setPreviewSource(source), 150);
+    return () => window.clearTimeout(timer);
+  }, [source]);
+  const html = useMemo(() => renderSafeMarkdown(previewSource), [previewSource]);
   const [linkError, setLinkError] = useState(false);
   async function openClickedLink(event: MouseEvent<HTMLDivElement>) {
     const target = event.target;

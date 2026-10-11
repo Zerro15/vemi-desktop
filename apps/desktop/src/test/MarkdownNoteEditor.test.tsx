@@ -60,6 +60,16 @@ describe('Markdown note editor autosave and recovery', () => {
     expect(api.deleteEditorRecoveryDraft).toHaveBeenCalledOnce();
   });
 
+  it('unmounts the Markdown preview while the user is in editor-only mode', async () => {
+    const { api } = setup();
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} />);
+    await screen.findByRole('textbox', { name: 'Редактор Markdown' });
+    expect(screen.getByTestId('markdown-preview')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Редактировать' }));
+    expect(screen.queryByTestId('markdown-preview')).toBeNull();
+  });
+
   it('serializes canonical saves and does not let an older acknowledgement replace newer text', async () => {
     const { api, material } = setup({ body: '' });
     const pending: Array<{ request: { body: string; editSequence: number }; resolve: (value: { id: string; revision: number; sourceToken: string; editSequence: number; sourceDocumentFormat: number }) => void }> = [];
@@ -160,7 +170,7 @@ describe('Markdown note editor autosave and recovery', () => {
     }) as never;
     const onCanonicalRecovery = vi.fn();
     const user = userEvent.setup();
-    render(<MarkdownNoteEditor id={id} api={api} onCanonicalRecovery={onCanonicalRecovery} />);
+    render(<MarkdownNoteEditor id={id} api={api} onCanonicalMaterial={onCanonicalRecovery} />);
     const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
     await user.click(editor);
     await user.paste('recovered body');
@@ -195,7 +205,7 @@ describe('Markdown note editor autosave and recovery', () => {
     }) as never;
     const onCanonicalRecovery = vi.fn();
     const user = userEvent.setup();
-    const rendered = render(<MarkdownNoteEditor id={id} api={api} onCanonicalRecovery={onCanonicalRecovery} />);
+    const rendered = render(<MarkdownNoteEditor id={id} api={api} onCanonicalMaterial={onCanonicalRecovery} />);
     const editor = await screen.findByRole('textbox', { name: 'Редактор Markdown' });
     await user.click(editor);
     await user.paste('recovered body');
@@ -204,6 +214,28 @@ describe('Markdown note editor autosave and recovery', () => {
     resolveRecovery?.({ material: structuredClone(material), sourceToken: '2'.padStart(64, '0'), sourceDocumentFormat: 1 });
     await act(async () => { await Promise.resolve(); });
     expect(onCanonicalRecovery).not.toHaveBeenCalled();
+  });
+
+  it('publishes the latest full Material after discarding a conflicted draft', async () => {
+    const stale = recovery('local recovery text', 0, '0'.repeat(64));
+    const { api, material } = setup({ draft: stale });
+    const latest = structuredClone(material);
+    latest.body = 'external canonical body';
+    latest.metadata.title = 'external canonical title';
+    latest.revision = 2;
+    const onCanonicalMaterial = vi.fn();
+    const user = userEvent.setup();
+    render(<MarkdownNoteEditor id={id} api={api} onCanonicalMaterial={onCanonicalMaterial} />);
+    await screen.findByRole('alert', { name: 'Конфликт версий' });
+    api.openEditorDocument = vi.fn(async () => ({ material: latest, sourceToken: '2'.padStart(64, '0'), sourceDocumentFormat: 1 })) as never;
+
+    await user.click(screen.getByRole('button', { name: 'Оставить текущую версию' }));
+    await screen.findByText('Сохранено');
+    expect(onCanonicalMaterial).toHaveBeenCalledOnce();
+    expect(onCanonicalMaterial).toHaveBeenCalledWith(1, expect.objectContaining({
+      id, revision: 2, body: 'external canonical body', metadata: expect.objectContaining({ title: 'external canonical title' }),
+    }));
+    expect(screen.getByRole('textbox', { name: 'Редактор Markdown' }).textContent).toContain('external canonical body');
   });
 
   it('flushes the newest edit generation if text changes during recovery persistence', async () => {

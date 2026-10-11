@@ -15,7 +15,7 @@ function isErrorCode(error: unknown, code: string) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, onCanonicalRecovery, readOnly = false }: {
+export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFlush, registerRebase, registerDiscard, onCanonicalSave, onCanonicalMaterial, readOnly = false }: {
   id: string;
   api: VemiApi;
   registerFlush?: (flush: () => Promise<boolean>) => void;
@@ -23,7 +23,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   registerRebase?: (rebase: ((material: EditorDocumentDto['material']) => Promise<boolean>) | null) => void;
   registerDiscard?: (discard: (() => Promise<boolean>) | null) => void;
   onCanonicalSave?: (previousRevision: number, revision: number) => void;
-  onCanonicalRecovery?: (previousRevision: number, material: EditorDocumentDto['material']) => void;
+  onCanonicalMaterial?: (previousRevision: number, material: EditorDocumentDto['material']) => void;
   readOnly?: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -61,8 +61,8 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
   const retryCount = useRef(0);
   const onCanonicalSaveRef = useRef(onCanonicalSave);
   onCanonicalSaveRef.current = onCanonicalSave;
-  const onCanonicalRecoveryRef = useRef(onCanonicalRecovery);
-  onCanonicalRecoveryRef.current = onCanonicalRecovery;
+  const onCanonicalMaterialRef = useRef(onCanonicalMaterial);
+  onCanonicalMaterialRef.current = onCanonicalMaterial;
 
   const showState = useCallback((state: SaveState) => { if (mounted.current) setSaveState(state); }, []);
   const applyCanonical = useCallback((value: Canonical) => {
@@ -234,7 +234,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
           applyCanonical(latest);
           if (latest.body === body && isErrorCode(error, 'recovery_required')) {
             onCanonicalSaveRef.current?.(base.revision, latest.revision);
-            onCanonicalRecoveryRef.current?.(base.revision, latestDocument.material);
+            onCanonicalMaterialRef.current?.(base.revision, latestDocument.material);
             draftBaseRef.current = latest;
             if (editSequence === sequence.current && body === bufferRef.current) {
               dirty.current = false;
@@ -400,14 +400,18 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
     resolutionLock.current = true;
     setResolutionInProgress(true);
     setResolutionError(false);
+    const reread: { material?: EditorDocumentDto['material']; previousRevision?: number } = {};
     try {
       const cleared = await enqueue(async () => {
-        const current = canonical(await api.openEditorDocument(id));
+        const currentDocument = await api.openEditorDocument(id);
+        const current = canonical(currentDocument);
         const latestDraft = await api.getEditorRecoveryDraft(id);
         if (latestDraft) {
           const deleted = await api.deleteEditorRecoveryDraft(id, latestDraft.editSequence, latestDraft.draftToken);
           if (!deleted) return false;
         }
+        reread.material = currentDocument.material;
+        reread.previousRevision = canonicalRef.current?.revision ?? current.revision;
         applyCanonical(current);
         draftBaseRef.current = current;
         bufferRef.current = current.body;
@@ -420,10 +424,15 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
         conflictRef.current = null;
         setRecoveryPrompt(false);
         dirty.current = false;
-        showState('saved');
         return true;
       });
       if (!cleared) setResolutionError(true);
+      else if (mounted.current && reread.material) {
+        const previousRevision = reread.previousRevision ?? reread.material.revision;
+        onCanonicalSaveRef.current?.(previousRevision, reread.material.revision);
+        onCanonicalMaterialRef.current?.(previousRevision, reread.material);
+        showState('saved');
+      }
       return cleared;
     } catch {
       setResolutionError(true);
@@ -492,6 +501,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
 
   if (loadError) return <section className="note-editor" aria-label="Редактор заметки"><p role="alert">Не удалось открыть Markdown-документ. Ваш материал не изменён.</p></section>;
   const recovered = recovery;
+  const previewVisible = smallScreen ? mobileMode === 'preview' : mode !== 'edit';
   return <section className="note-editor" aria-label="Редактор заметки">
     <div className="note-editor-toolbar">
       <h3>Заметка</h3>
@@ -528,7 +538,7 @@ export function MarkdownNoteEditor({ id, api, registerFlush, registerCanonicalFl
         <MarkdownCodeEditor key={editorGeneration} value={buffer} onChange={changeBuffer} onSave={saveNow} onLimitExceeded={() => setBodyTooLarge(true)} onNulDetected={() => setNulRejected(true)} readOnly={!loaded || recoveryPrompt || resolutionInProgress || !!loadError || readOnly} />
       </div>
       <div className="note-editor-pane preview-pane" hidden={smallScreen && mobileMode !== 'preview'}>
-        <SafeMarkdownPreview source={buffer} api={api} />
+        {previewVisible && <SafeMarkdownPreview source={buffer} api={api} />}
       </div>
     </div>
     {draftError && <p className="hint">Не закрывайте карточку, пока не скопируете текст или не появится «Сохранено».</p>}

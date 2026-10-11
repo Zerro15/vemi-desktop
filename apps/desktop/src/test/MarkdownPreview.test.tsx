@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { VemiApi } from '../api';
 import { renderSafeMarkdown, SafeMarkdownPreview } from '../SafeMarkdownPreview';
@@ -29,13 +29,32 @@ describe('safe Markdown preview', () => {
     expect(parsed.body.textContent).toContain('file');
   });
 
-  it('opens an external link only after a user click through the system opener', () => {
+  it('opens an external link only after a user click through the system opener', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined);
     const api = { openExternal } as unknown as VemiApi;
     render(<SafeMarkdownPreview api={api} source="[website](https://example.com/page)" />);
     expect(openExternal).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('link', { name: 'website' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'website' }));
     expect(openExternal).toHaveBeenCalledWith('https://example.com/page');
+  });
+
+  it('debounces full-document parsing until the source has settled', () => {
+    vi.useFakeTimers();
+    try {
+      const api = { openExternal: vi.fn() } as unknown as VemiApi;
+      const view = render(<SafeMarkdownPreview api={api} source="initial preview" />);
+      act(() => { vi.advanceTimersByTime(150); });
+      expect(screen.getByTestId('markdown-preview').textContent).toContain('initial preview');
+
+      view.rerender(<SafeMarkdownPreview api={api} source="new preview after typing" />);
+      expect(screen.getByTestId('markdown-preview').textContent).toContain('initial preview');
+      act(() => { vi.advanceTimersByTime(149); });
+      expect(screen.getByTestId('markdown-preview').textContent).toContain('initial preview');
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.getByTestId('markdown-preview').textContent).toContain('new preview after typing');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('makes no network request while rendering remote-resource syntax', () => {
