@@ -19,7 +19,7 @@ use vemi_core::{
 
 /// Run the interactive shell against `vault`.
 pub fn run(vault: &Path) -> Result<()> {
-    let (app, _storage) = vemi_runtime::open_with_storage(vault)?;
+    let mut context = Some(vemi_runtime::open_with_storage(vault)?);
     println!("Vemi dev shell — работа с приложением без UI (dev-only).");
     println!("Vault: {}", vault.display());
     println!("Введите `help` для списка команд, `quit` для выхода.");
@@ -32,15 +32,36 @@ pub fn run(vault: &Path) -> Result<()> {
         if stdin.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
-        let tokens = tokenize(line.trim());
+        let tokens = match tokenize(line.trim()) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                println!("ошибка: {error}");
+                continue;
+            }
+        };
         if tokens.is_empty() {
             continue;
         }
         match tokens[0].as_str() {
             "quit" | "exit" => break,
             "help" | "?" => print_help(),
+            "doctor" if tokens.iter().any(|token| token == "--repair") => {
+                // The explicit repair needs the exclusive writer lock. Close the
+                // current app first, then reopen the same Vault for this session.
+                drop(context.take());
+                let repair = vemi_storage::Vault::repair_index(vault);
+                context = Some(vemi_runtime::open_with_storage(vault)?);
+                match repair {
+                    Ok(()) => {
+                        println!("индекс пересобран");
+                        print_diagnosis(&context.as_ref().expect("reopened Vault").1.diagnose());
+                    }
+                    Err(error) => println!("ошибка: {error}"),
+                }
+            }
             _ => {
-                if let Err(error) = dispatch(&app, vault, &tokens) {
+                let (app, storage) = context.as_ref().expect("open Vault");
+                if let Err(error) = dispatch(app, storage, &tokens) {
                     println!("ошибка: {error}");
                 }
             }
@@ -49,7 +70,7 @@ pub fn run(vault: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(app: &App, vault: &Path, tokens: &[String]) -> Result<()> {
+fn dispatch(app: &App, storage: &vemi_storage::Vault, tokens: &[String]) -> Result<()> {
     match tokens[0].as_str() {
         "status" => {
             println!("провайдер анализа: {}", app.analysis_label());
@@ -130,36 +151,35 @@ fn dispatch(app: &App, vault: &Path, tokens: &[String]) -> Result<()> {
             }
         }
         "doctor" => {
-            if tokens.iter().any(|t| t == "--repair") {
-                vemi_storage::Vault::repair_index(vault)?;
-                println!("индекс пересобран");
-            }
-            let report = vemi_storage::diagnostics::doctor(vault);
-            for f in &report.findings {
-                println!(
-                    "{} [{}] {} {}",
-                    f.level,
-                    f.code,
-                    f.material_id.as_deref().unwrap_or(""),
-                    f.message
-                );
-            }
-            println!(
-                "проверено материалов: {}  находок: {}",
-                report.materials,
-                report.findings.len()
-            );
+            print_diagnosis(&storage.diagnose());
         }
         "backup" => {
             let destination = tokens
                 .get(1)
                 .ok_or_else(|| DomainError::Invalid("нужен путь назначения".into()))?;
-            let manifest = vemi_storage::backup::backup(vault, Path::new(destination))?;
+            let manifest = storage.backup(Path::new(destination))?;
             println!("бэкап: {} файлов", manifest.entries.len());
         }
         other => println!("неизвестная команда: {other} (см. help)"),
     }
     Ok(())
+}
+
+fn print_diagnosis(report: &vemi_storage::diagnostics::Report) {
+    for finding in &report.findings {
+        println!(
+            "{} [{}] {} {}",
+            finding.level,
+            finding.code,
+            finding.material_id.as_deref().unwrap_or(""),
+            finding.message
+        );
+    }
+    println!(
+        "проверено материалов: {}  находок: {}",
+        report.materials,
+        report.findings.len()
+    );
 }
 
 /// `capture` повторяет поведение приложения: весь текст идёт в `body`, а название
@@ -333,7 +353,7 @@ fn print_help() {
   backup <назначение>             резервная копия Vault
   help | quit
 
-Совет: строки в кавычках сохраняются целиком, напр. capture text \"скинь отчёт до пятницы\".\nНазвание выводится автоматически из текста (как в UI); своё — через --title."
+Совет: строки в кавычках сохраняются целиком, напр. capture text \"скинь отчёт до пятницы\".\nОбратная косая черта в путях сохраняется; кавычку внутри аргумента укажите дважды.\nНазвание выводится автоматически из текста (как в UI); своё — через --title."
     );
 }
 
@@ -506,30 +526,44 @@ fn render_material(m: &Material) -> String {
 }
 
 /// Split a line into tokens, honouring double quotes (`"много слов"`).
-fn tokenize(line: &str) -> Vec<String> {
+/// Backslashes are literal so Windows paths retain their UNC prefix and trailing slash.
+/// Inside a quoted argument, double a quote (`""`) to include one literal quote.
+fn tokenize(line: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
-    for ch in line.chars() {
+    let mut token_started = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '"' => {
-                quoted = !quoted;
-                if !quoted {
-                    out.push(std::mem::take(&mut current));
+                if quoted && chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    quoted = !quoted;
                 }
+                token_started = true;
             }
             c if c.is_whitespace() && !quoted => {
-                if !current.is_empty() {
+                if token_started {
                     out.push(std::mem::take(&mut current));
+                    token_started = false;
                 }
             }
-            c => current.push(c),
+            c => {
+                current.push(c);
+                token_started = true;
+            }
         }
     }
-    if !current.is_empty() {
+    if quoted {
+        return Err(DomainError::Invalid("кавычки не закрыты".into()));
+    }
+    if token_started {
         out.push(current);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -539,7 +573,7 @@ mod tests {
     #[test]
     fn tokenize_keeps_quoted_spans() {
         assert_eq!(
-            tokenize("capture text \"Планёрка\" \"обсудить релиз\""),
+            tokenize("capture text \"Планёрка\" \"обсудить релиз\"").unwrap(),
             vec![
                 "capture".to_string(),
                 "text".to_string(),
@@ -552,7 +586,7 @@ mod tests {
     #[test]
     fn tokenize_splits_plain_words() {
         assert_eq!(
-            tokenize("list --inbox"),
+            tokenize("list --inbox").unwrap(),
             vec!["list".to_string(), "--inbox".to_string()]
         );
     }
@@ -577,5 +611,44 @@ mod tests {
         );
         assert_eq!(auto_title("  \n строка "), "строка");
         assert_eq!(auto_title(&"я".repeat(500)).chars().count(), 200);
+    }
+
+    #[test]
+    fn tokenizer_supports_empty_and_escaped_quoted_arguments() {
+        assert_eq!(
+            tokenize(r#"update abc "" "quote: ""hello"" and \ path""#).unwrap(),
+            vec!["update", "abc", "", r#"quote: "hello" and \ path"#]
+        );
+    }
+
+    #[test]
+    fn tokenizer_preserves_windows_paths_and_trailing_backslashes() {
+        assert_eq!(
+            tokenize(r#"capture file "\\server\share\file.txt""#).unwrap(),
+            vec!["capture", "file", r"\\server\share\file.txt"]
+        );
+        assert_eq!(tokenize(r#"backup "D:\""#).unwrap(), vec!["backup", r"D:\"]);
+        assert_eq!(
+            tokenize(r#"backup "D:\Vemi Backups\""#).unwrap(),
+            vec!["backup", r"D:\Vemi Backups\"]
+        );
+    }
+
+    #[test]
+    fn tokenizer_preserves_leading_literal_quote_before_whitespace() {
+        assert_eq!(
+            tokenize(r#"capture text """ hello""""#).unwrap(),
+            vec!["capture", "text", "\" hello\""]
+        );
+        assert_eq!(
+            tokenize(r#"capture text """#).unwrap(),
+            vec!["capture", "text", ""]
+        );
+    }
+
+    #[test]
+    fn tokenizer_rejects_unclosed_quotes() {
+        let error = tokenize("capture text \"незакрыто").unwrap_err();
+        assert!(error.to_string().contains("кавычки не закрыты"));
     }
 }
