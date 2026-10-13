@@ -113,6 +113,17 @@ try {
   const id = await materialId();
   assert((await readFile(join(vault, `materials/${id}/source.md`), 'utf8')).endsWith(`source ${token}`));
   evidence.checks.push('react_ipc_rust_capture_markdown_sqlite');
+  const editorBody = `# Markdown runtime ${token}\n\nUnicode: памятка 🧠\n\n![remote](https://example.invalid/image.png)`;
+  await page.getByTestId('markdown-editor').fill(editorBody);
+  await page.getByRole('region', { name: 'Редактор заметки' }).getByRole('status').filter({ hasText: 'Сохранено' }).waitFor();
+  await waitRevision(2);
+  assert.equal(await page.evaluate(materialId => JSON.parse(localStorage.getItem(`vemi.material.${materialId}`)).revision, id), 2);
+  const savedSource = await readFile(join(vault, `materials/${id}/source.md`), 'utf8');
+  assert.equal(savedSource.split('\n---\n').at(-1), editorBody);
+  await click('Предпросмотр');
+  await page.getByTestId('markdown-preview').getByRole('heading', { name: `Markdown runtime ${token}` }).waitFor();
+  await page.getByText('Внешнее изображение не загружается: remote').waitFor();
+  evidence.checks.push('native_codemirror_markdown_save_preview_and_remote_embed_block');
   await page.screenshot({ path: join(output, 'capture.png') });
   await page.getByLabel('Название материала').fill(editedTitle);
   await page.getByLabel('Текст памяти').fill(`confirmed ${token}`);
@@ -128,8 +139,8 @@ try {
   assert.equal(await page.getByLabel('Текст памяти').inputValue(), `confirmed ${token}`);
   await page.getByLabel('Категория').fill('Учёба');
   await page.getByLabel('Теги через запятую').fill('offline, fixture');
-  await click('Сохранить описание'); await waitRevision(2);
-  await click('Подтвердить в памяти'); await waitRevision(3);
+  await click('Сохранить описание'); await waitRevision(3);
+  await click('Подтвердить в памяти'); await waitRevision(4);
   await click('Входящие'); await page.getByText(/Всё разобрано/).waitFor();
   assert.equal(await page.locator(`button[data-material-id="${id}"]`).count(), 0);
   await click('Память'); await page.locator(`button[data-material-id="${id}"]`).click();

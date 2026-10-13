@@ -6,7 +6,12 @@ pub use dto::*;
 pub use error::*;
 use std::path::PathBuf;
 use vemi_app::App;
-use vemi_core::{error::DomainError, id::Id, model::ActionDraft, ports::Capture};
+use vemi_core::{
+    error::DomainError,
+    id::Id,
+    model::ActionDraft,
+    ports::{Capture, EditorDocument, EditorRecoveryDraft},
+};
 fn id(value: &str) -> Result<Id, CommandError> {
     value
         .parse()
@@ -17,6 +22,37 @@ fn revision(value: u32) -> Result<u32, CommandError> {
         Err(DomainError::Invalid("Revision должна быть положительной".into()).into())
     } else {
         Ok(value)
+    }
+}
+fn source_token(value: &str) -> Result<(), CommandError> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err(DomainError::Invalid("Неверный source token".into()).into())
+    }
+}
+fn editor_document(document: EditorDocument) -> EditorDocumentDto {
+    EditorDocumentDto {
+        material: Box::new(document.material.into()),
+        source_token: document.source_token,
+        source_document_format: 1,
+    }
+}
+fn editor_recovery_draft(draft: EditorRecoveryDraft) -> EditorRecoveryDraftDto {
+    EditorRecoveryDraftDto {
+        material_id: draft.material_id.to_string(),
+        body: draft.body,
+        base_revision: draft.base_revision,
+        base_source_token: draft.base_source_token,
+        edit_sequence: draft.edit_sequence,
+        modified_at: draft
+            .modified_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        draft_token: draft.draft_token,
     }
 }
 fn parse_date(value: &str) -> Result<NaiveDate, CommandError> {
@@ -54,6 +90,66 @@ pub fn dispatch(
             })?
         }
         CommandRequest::GetMaterial(r) => app.get(id(&r.id)?)?,
+        CommandRequest::OpenEditorDocument(r) => {
+            return Ok(CommandResponse::EditorDocument(editor_document(
+                app.editor_document(id(&r.id)?)?,
+            )));
+        }
+        CommandRequest::SaveEditorDocument(r) => {
+            source_token(&r.expected_source_token)?;
+            let document = app.edit_body(
+                id(&r.id)?,
+                revision(r.expected_revision)?,
+                &r.expected_source_token,
+                r.body,
+            )?;
+            return Ok(CommandResponse::EditorDocumentSaved(
+                EditorDocumentSavedDto {
+                    id: document.material.id.to_string(),
+                    revision: document.material.revision,
+                    source_token: document.source_token,
+                    edit_sequence: r.edit_sequence,
+                    source_document_format: 1,
+                },
+            ));
+        }
+        CommandRequest::GetEditorRecoveryDraft(r) => {
+            let draft = app
+                .editor_recovery_draft(id(&r.id)?)?
+                .map(editor_recovery_draft);
+            return Ok(CommandResponse::EditorRecoveryDraft(draft));
+        }
+        CommandRequest::SaveEditorRecoveryDraft(r) => {
+            source_token(&r.base_source_token)?;
+            if r.edit_sequence == 0 {
+                return Err(
+                    DomainError::Invalid("Edit sequence должна быть положительной".into()).into(),
+                );
+            }
+            let draft = app.save_editor_recovery_draft(
+                id(&r.id)?,
+                revision(r.base_revision)?,
+                &r.base_source_token,
+                r.edit_sequence,
+                r.body,
+            )?;
+            return Ok(CommandResponse::EditorRecoveryDraftSaved(
+                editor_recovery_draft(draft),
+            ));
+        }
+        CommandRequest::DeleteEditorRecoveryDraft(r) => {
+            source_token(&r.draft_token)?;
+            if r.edit_sequence == 0 {
+                return Err(
+                    DomainError::Invalid("Edit sequence должна быть положительной".into()).into(),
+                );
+            }
+            let deleted =
+                app.delete_editor_recovery_draft(id(&r.id)?, r.edit_sequence, &r.draft_token)?;
+            return Ok(CommandResponse::EditorRecoveryDraftDeleted(
+                EditorRecoveryDraftDeletedDto { deleted },
+            ));
+        }
         CommandRequest::ListMaterials(r) => {
             // Fetch one page; a full page has a possible next offset (empty next page ends traversal).
             let items = if r.inbox_only {

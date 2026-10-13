@@ -280,6 +280,31 @@ pub struct UpdateRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveEditorDocumentRequest {
+    pub id: String,
+    pub expected_revision: u32,
+    pub expected_source_token: String,
+    pub body: String,
+    pub edit_sequence: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveEditorRecoveryDraftRequest {
+    pub id: String,
+    pub base_revision: u32,
+    pub base_source_token: String,
+    pub edit_sequence: u32,
+    pub body: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteEditorRecoveryDraftRequest {
+    pub id: String,
+    pub edit_sequence: u32,
+    pub draft_token: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfirmRequest {
     pub id: String,
     pub expected_revision: u32,
@@ -335,6 +360,11 @@ pub enum CommandRequest {
     CaptureUrl(CaptureUrlRequest),
     CaptureFile(CaptureFileRequest),
     GetMaterial(IdRequest),
+    OpenEditorDocument(IdRequest),
+    SaveEditorDocument(SaveEditorDocumentRequest),
+    GetEditorRecoveryDraft(IdRequest),
+    SaveEditorRecoveryDraft(SaveEditorRecoveryDraftRequest),
+    DeleteEditorRecoveryDraft(DeleteEditorRecoveryDraftRequest),
     ListMaterials(ListRequest),
     UpdateMaterial(UpdateRequest),
     DeleteMaterial(MutationRequest),
@@ -352,6 +382,38 @@ pub enum CommandRequest {
 pub struct MaterialPage {
     pub items: Vec<MaterialDto>,
     pub next_offset: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorDocumentDto {
+    pub material: Box<MaterialDto>,
+    pub source_token: String,
+    pub source_document_format: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorDocumentSavedDto {
+    pub id: String,
+    pub revision: u32,
+    pub source_token: String,
+    pub edit_sequence: u32,
+    pub source_document_format: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorRecoveryDraftDto {
+    pub material_id: String,
+    pub body: String,
+    pub base_revision: u32,
+    pub base_source_token: String,
+    pub edit_sequence: u32,
+    pub modified_at: String,
+    pub draft_token: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorRecoveryDraftDeletedDto {
+    pub deleted: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -380,6 +442,11 @@ pub struct OriginalInfo {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum CommandResponse {
     Material(Box<MaterialDto>),
+    EditorDocument(EditorDocumentDto),
+    EditorDocumentSaved(EditorDocumentSavedDto),
+    EditorRecoveryDraft(Option<EditorRecoveryDraftDto>),
+    EditorRecoveryDraftSaved(EditorRecoveryDraftDto),
+    EditorRecoveryDraftDeleted(EditorRecoveryDraftDeletedDto),
     Materials(MaterialPage),
     Policy(PolicySnapshot),
     Status(StatusDto),

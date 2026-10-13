@@ -127,6 +127,7 @@ async fn vemi_command(
         CommandRequest::CaptureText(_)
             | CommandRequest::CaptureUrl(_)
             | CommandRequest::CaptureFile(_)
+            | CommandRequest::SaveEditorDocument(_)
             | CommandRequest::UpdateMaterial(_)
             | CommandRequest::DeleteMaterial(_)
             | CommandRequest::ConfirmMaterial(_)
@@ -165,6 +166,13 @@ async fn vemi_command(
                 let _ = handle.emit("analysis:ready", &event);
             }
         }
+        Ok(CommandResponse::EditorDocumentSaved(saved)) if changed => {
+            let event = MaterialChanged {
+                id: saved.id.clone(),
+                revision: saved.revision,
+            };
+            let _ = handle.emit("material:changed", &event);
+        }
         Err(e) if e.code != ErrorCode::Cancelled => {
             let _ = handle.emit("error", e);
         }
@@ -174,6 +182,7 @@ async fn vemi_command(
 }
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let root = app.path().app_local_data_dir()?.join("vault");
             // Debug-only test isolation. Production builds always use the app-owned vault.

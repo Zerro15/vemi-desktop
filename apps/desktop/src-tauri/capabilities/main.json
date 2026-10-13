@@ -3,5 +3,14 @@
   "identifier": "main",
   "description": "Local application window: event subscriptions only. No filesystem, shell or HTTP plugin access.",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": [
+    "core:event:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://**" },
+        { "url": "http://**" }
+      ]
+    }
+  ]
 }

@@ -29,6 +29,24 @@ pub trait UnitOfWork {
 
 use crate::model::{Analysis, DerivedAction, Material, Memory, Metadata, Policy};
 use std::path::PathBuf;
+#[derive(Debug, Clone)]
+pub struct EditorDocument {
+    pub material: Material,
+    /// SHA-256 of the exact canonical `source.md` bytes. This is an optimistic token,
+    /// not an atomic filesystem compare-and-swap against non-cooperating writers.
+    pub source_token: String,
+}
+#[derive(Debug, Clone)]
+pub struct EditorRecoveryDraft {
+    pub material_id: Id,
+    pub body: String,
+    pub base_revision: u32,
+    pub base_source_token: String,
+    pub edit_sequence: u32,
+    pub modified_at: DateTime<Utc>,
+    /// Content and sidecar identity used to make deletion conditional.
+    pub draft_token: String,
+}
 pub enum Capture {
     Text {
         metadata: Metadata,
@@ -58,6 +76,29 @@ pub enum Change {
 pub trait MaterialRepository: Send + Sync {
     fn capture(&self, input: Capture) -> Result<Material>;
     fn get(&self, id: Id) -> Result<Material>;
+    fn editor_document(&self, id: Id) -> Result<EditorDocument>;
+    fn edit_body(
+        &self,
+        id: Id,
+        expected_revision: u32,
+        expected_source_token: &str,
+        body: String,
+    ) -> Result<EditorDocument>;
+    fn save_editor_recovery_draft(
+        &self,
+        id: Id,
+        base_revision: u32,
+        base_source_token: &str,
+        edit_sequence: u32,
+        body: String,
+    ) -> Result<EditorRecoveryDraft>;
+    fn editor_recovery_draft(&self, id: Id) -> Result<Option<EditorRecoveryDraft>>;
+    fn delete_editor_recovery_draft(
+        &self,
+        id: Id,
+        expected_edit_sequence: u32,
+        expected_draft_token: &str,
+    ) -> Result<bool>;
     fn list(&self, offset: u32, limit: u32, memory_only: bool) -> Result<Vec<Material>>;
     fn inbox(&self, offset: u32, limit: u32) -> Result<Vec<Material>>;
     fn search(&self, query: &str, limit: u32) -> Result<Vec<Material>>;

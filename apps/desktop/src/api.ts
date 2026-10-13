@@ -1,11 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type {
   CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest,
   UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest,
   MaterialDto, MaterialPage, PolicySnapshot, StatusDto, OriginalInfo, CommandRequest,
   CommandResponse, CommandError, MaterialChanged,
   StorageCommand, StorageResult,
+  EditorDocumentDto, EditorDocumentSavedDto, EditorRecoveryDraftDto,
+  SaveEditorDocumentRequest, SaveEditorRecoveryDraftRequest,
 } from '../../../bindings/types';
 export type { MaterialDto, MetadataDto, PolicyDto, ActionInput, CommandError } from '../../../bindings/types';
 
@@ -25,6 +29,13 @@ export interface VemiApi {
   setStoragePolicy(r: PolicyRequest): Promise<MaterialDto>;
   requestAiProcessing(r: AiRequest): Promise<MaterialDto>;
   inspectOriginal(id: string): Promise<OriginalInfo>;
+  openEditorDocument(id: string): Promise<EditorDocumentDto>;
+  saveEditorDocument(request: SaveEditorDocumentRequest): Promise<EditorDocumentSavedDto>;
+  getEditorRecoveryDraft(id: string): Promise<EditorRecoveryDraftDto | null>;
+  saveEditorRecoveryDraft(request: SaveEditorRecoveryDraftRequest): Promise<EditorRecoveryDraftDto>;
+  deleteEditorRecoveryDraft(id: string, editSequence: number, draftToken: string): Promise<boolean>;
+  openExternal(url: string): Promise<void>;
+  onCloseRequested(handler: () => Promise<boolean>): Promise<UnlistenFn>;
   status(): Promise<StatusDto>;
   subscribe(changed: () => void, failed: (error: CommandError) => void): Promise<UnlistenFn[]>;
 }
@@ -36,6 +47,7 @@ export function localError(error: unknown): CommandError {
       conflict: 'Материал изменился в другом месте. Ваш черновик сохранён. Загрузите сохранённую версию через «Другие действия».',
       storage: 'Не удалось прочитать или записать хранилище. Проверьте свободное место и доступ к папке. Черновик сохранён.',
       corrupt: 'В хранилище найдены повреждённые данные. Не удаляйте исходные файлы; проверьте хранилище в настройках.',
+      recovery_required: 'Изменение могло сохраниться. Повторно откройте материал перед новой попыткой сохранения.',
       missing_original: 'Оригинальный файл сейчас недоступен. Запись о материале сохранена.',
       permission_denied: 'Нет разрешения на эту операцию. Проверьте доступ к файлу.',
       not_supported: 'Эта возможность пока недоступна в текущей версии.',
@@ -69,6 +81,30 @@ export class TauriApi implements VemiApi {
   setStoragePolicy(payload: PolicyRequest) { return this.call({ command: 'set_storage_policy', payload }, 'material'); }
   requestAiProcessing(payload: AiRequest) { return this.call({ command: 'request_ai_processing', payload }, 'material'); }
   inspectOriginal(id: string) { return this.call({ command: 'inspect_original', payload: { id } }, 'original'); }
+  openEditorDocument(id: string) { return this.call({ command: 'open_editor_document', payload: { id } }, 'editor_document'); }
+  saveEditorDocument(payload: SaveEditorDocumentRequest) { return this.call({ command: 'save_editor_document', payload }, 'editor_document_saved'); }
+  getEditorRecoveryDraft(id: string) { return this.call({ command: 'get_editor_recovery_draft', payload: { id } }, 'editor_recovery_draft'); }
+  saveEditorRecoveryDraft(payload: SaveEditorRecoveryDraftRequest) { return this.call({ command: 'save_editor_recovery_draft', payload }, 'editor_recovery_draft_saved'); }
+  async deleteEditorRecoveryDraft(id: string, editSequence: number, draftToken: string) {
+    const result = await this.call({ command: 'delete_editor_recovery_draft', payload: { id, editSequence, draftToken } }, 'editor_recovery_draft_deleted');
+    return result.deleted;
+  }
+  openExternal(value: string) {
+    if (!value || [...value].some(character => {
+      const code = character.charCodeAt(0);
+      return code <= 32 || (code >= 0x7f && code <= 0x9f) || character === '\\';
+    })) return Promise.reject(new Error('Unsafe URL'));
+    try {
+      const url = new URL(value);
+      if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) return Promise.reject(new Error('Unsafe URL'));
+      return openUrl(url.href);
+    } catch { return Promise.reject(new Error('Unsafe URL')); }
+  }
+  onCloseRequested(handler: () => Promise<boolean>) {
+    return getCurrentWindow().onCloseRequested(async event => {
+      if (!(await handler())) event.preventDefault();
+    });
+  }
   status() { return this.call({ command: 'status' }, 'status'); }
   async subscribe(changed: () => void, failed: (error: CommandError) => void) {
     const handlers: UnlistenFn[] = [];
