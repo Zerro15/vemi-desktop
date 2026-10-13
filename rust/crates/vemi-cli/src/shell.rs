@@ -538,16 +538,8 @@ fn tokenize(line: &str) -> Result<Vec<String>> {
         match ch {
             '"' => {
                 if quoted && chars.peek() == Some(&'"') {
-                    let mut lookahead = chars.clone();
-                    lookahead.next();
-                    let after_pair = lookahead.next();
-                    // `""` is an empty argument; `""""` is one literal quote.
-                    if !current.is_empty() || after_pair.is_some_and(|c| !c.is_whitespace()) {
-                        chars.next();
-                        current.push('"');
-                    } else {
-                        quoted = false;
-                    }
+                    chars.next();
+                    current.push('"');
                 } else {
                     quoted = !quoted;
                 }
@@ -639,6 +631,18 @@ mod tests {
         assert_eq!(
             tokenize(r#"backup "D:\Vemi Backups\""#).unwrap(),
             vec!["backup", r"D:\Vemi Backups\"]
+        );
+    }
+
+    #[test]
+    fn tokenizer_preserves_leading_literal_quote_before_whitespace() {
+        assert_eq!(
+            tokenize(r#"capture text """ hello""""#).unwrap(),
+            vec!["capture", "text", "\" hello\""]
+        );
+        assert_eq!(
+            tokenize(r#"capture text """#).unwrap(),
+            vec!["capture", "text", ""]
         );
     }
 
