@@ -1,0 +1,48 @@
+.flow-surface,.flow-harness {
+  --flow-bg:#fafbf8; --flow-card:#fff; --flow-ink:#20372c; --flow-muted:#52675b;
+  --flow-line:#bdcfc2; --flow-accent:#25563d; --flow-on-accent:#fff; --flow-error:#982e20;
+  font:16px/1.5 "Segoe UI",system-ui,sans-serif; color:var(--flow-ink); color-scheme:light;
+}
+@media (prefers-color-scheme:dark) {
+  .flow-surface,.flow-harness { --flow-bg:#17231d; --flow-card:#213128; --flow-ink:#e7efe9; --flow-muted:#b6cbbc; --flow-line:#607968; --flow-accent:#b5ddc1; --flow-on-accent:#17231d; --flow-error:#ffb5a6; color-scheme:dark; }
+}
+.flow-harness[data-theme="light"],.flow-harness[data-theme="light"] .flow-surface { --flow-bg:#fafbf8; --flow-card:#fff; --flow-ink:#20372c; --flow-muted:#52675b; --flow-line:#bdcfc2; --flow-accent:#25563d; --flow-on-accent:#fff; --flow-error:#982e20; color-scheme:light; }
+.flow-harness[data-theme="dark"],.flow-harness[data-theme="dark"] .flow-surface { --flow-bg:#17231d; --flow-card:#213128; --flow-ink:#e7efe9; --flow-muted:#b6cbbc; --flow-line:#607968; --flow-accent:#b5ddc1; --flow-on-accent:#17231d; --flow-error:#ffb5a6; color-scheme:dark; }
+.flow-harness { min-height:100vh; background:var(--flow-bg); padding:32px; box-sizing:border-box; }
+.flow-harness main { max-width:850px; margin:40px auto; }
+.flow-harness button,.flow-dialog button { cursor:pointer; font:inherit; border:1px solid var(--flow-line); color:var(--flow-ink); background:var(--flow-card); border-radius:10px; padding:10px 14px; }
+.flow-harness button:disabled,.flow-dialog button:disabled { opacity:.55; cursor:default; }
+.flow-backdrop { position:fixed; inset:0; z-index:100; background:#0c1d1799; padding:24px; display:flex; align-items:center; justify-content:center; }
+.flow-dialog { box-sizing:border-box; width:min(580px,100%); max-height:calc(100dvh - 48px); overflow:auto; padding:28px; background:var(--flow-bg); border:1px solid var(--flow-line); border-radius:20px; box-shadow:0 24px 100px #0004; overflow-wrap:anywhere; }
+.flow-dialog * { box-sizing:border-box; }
+.flow-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+.flow-eyebrow { font-size:11px; letter-spacing:.12em; font-weight:700; color:var(--flow-muted); }
+.flow-dialog h2 { margin:6px 0 20px; font-size:26px; }
+.flow-dialog h3 { font-size:18px; }
+.flow-label { display:flex; flex-direction:column; gap:6px; margin:14px 0 8px; font-weight:600; }
+.flow-dialog input:not([type="radio"]):not([type="checkbox"]),.flow-dialog textarea { width:100%; min-width:0; border:1px solid var(--flow-line); border-radius:10px; padding:12px; font:inherit; color:var(--flow-ink); background:var(--flow-card); }
+.flow-dialog textarea { min-height:155px; resize:vertical; }
+.flow-muted { color:var(--flow-muted); font-size:13px; }
+.flow-title-preview { font-size:14px; }
+.flow-types { display:flex; flex-wrap:wrap; gap:18px; border:0; padding:0; margin:18px 0 0; }
+.flow-types legend { font-size:13px; color:var(--flow-muted); margin-bottom:8px; }
+.flow-dialog input[type="radio"],.flow-dialog input[type="checkbox"] { accent-color:var(--flow-accent); }
+.flow-actions,.flow-commands { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-top:22px; }
+.flow-dialog .flow-primary,.flow-harness .flow-primary { background:var(--flow-accent); color:var(--flow-on-accent); border-color:var(--flow-accent); font-weight:600; }
+.flow-dialog :focus-visible,.flow-harness :focus-visible { outline:3px solid var(--flow-accent); outline-offset:3px; }
+.flow-dialog summary { cursor:pointer; font-size:14px; }
+.flow-error { color:var(--flow-error); }
+.flow-uncertain { border:1px solid var(--flow-line); border-radius:10px; padding:14px; margin-top:18px; }
+.flow-uncertain label { display:block; margin:14px 0; }
+.flow-search { display:flex; align-items:flex-end; gap:10px; }
+.flow-search label { flex:1; }
+.flow-search button { margin-bottom:8px; }
+.flow-result { display:flex; flex-direction:column; text-align:left; width:100%; margin-bottom:8px; }
+.flow-result span { color:var(--flow-muted); font-size:13px; }
+.flow-harness .flow-tile { background:var(--flow-card); border:1px solid var(--flow-line); border-radius:12px; padding:18px; margin:14px 0; }
+@media (max-width:480px) {
+  .flow-backdrop { padding:10px; }
+  .flow-dialog { padding:18px; border-radius:14px; max-height:calc(100dvh - 20px); }
+  .flow-harness { padding:18px; }
+  .flow-search { flex-wrap:wrap; }
+}
