@@ -353,7 +353,7 @@ fn print_help() {
   backup <назначение>             резервная копия Vault
   help | quit
 
-Совет: строки в кавычках сохраняются целиком, напр. capture text \"скинь отчёт до пятницы\".\nНазвание выводится автоматически из текста (как в UI); своё — через --title."
+Совет: строки в кавычках сохраняются целиком, напр. capture text \"скинь отчёт до пятницы\".\nОбратная косая черта в путях сохраняется; кавычку внутри аргумента укажите дважды.\nНазвание выводится автоматически из текста (как в UI); своё — через --title."
     );
 }
 
@@ -526,7 +526,8 @@ fn render_material(m: &Material) -> String {
 }
 
 /// Split a line into tokens, honouring double quotes (`"много слов"`).
-/// Inside quotes, `\\"` and `\\\\` escape a quote and a backslash.
+/// Backslashes are literal so Windows paths retain their UNC prefix and trailing slash.
+/// Inside a quoted argument, double a quote (`""`) to include one literal quote.
 fn tokenize(line: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut current = String::new();
@@ -535,12 +536,21 @@ fn tokenize(line: &str) -> Result<Vec<String>> {
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\\' if quoted => match chars.peek() {
-                Some('"' | '\\') => current.push(chars.next().expect("peeked character")),
-                _ => current.push(ch),
-            },
             '"' => {
-                quoted = !quoted;
+                if quoted && chars.peek() == Some(&'"') {
+                    let mut lookahead = chars.clone();
+                    lookahead.next();
+                    let after_pair = lookahead.next();
+                    // `""` is an empty argument; `""""` is one literal quote.
+                    if !current.is_empty() || after_pair.is_some_and(|c| !c.is_whitespace()) {
+                        chars.next();
+                        current.push('"');
+                    } else {
+                        quoted = false;
+                    }
+                } else {
+                    quoted = !quoted;
+                }
                 token_started = true;
             }
             c if c.is_whitespace() && !quoted => {
@@ -614,8 +624,21 @@ mod tests {
     #[test]
     fn tokenizer_supports_empty_and_escaped_quoted_arguments() {
         assert_eq!(
-            tokenize(r#"update abc "" "quote: \"hello\" and \\ path""#).unwrap(),
+            tokenize(r#"update abc "" "quote: ""hello"" and \ path""#).unwrap(),
             vec!["update", "abc", "", r#"quote: "hello" and \ path"#]
+        );
+    }
+
+    #[test]
+    fn tokenizer_preserves_windows_paths_and_trailing_backslashes() {
+        assert_eq!(
+            tokenize(r#"capture file "\\server\share\file.txt""#).unwrap(),
+            vec!["capture", "file", r"\\server\share\file.txt"]
+        );
+        assert_eq!(tokenize(r#"backup "D:\""#).unwrap(), vec!["backup", r"D:\"]);
+        assert_eq!(
+            tokenize(r#"backup "D:\Vemi Backups\""#).unwrap(),
+            vec!["backup", r"D:\Vemi Backups\"]
         );
     }
 
