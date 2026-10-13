@@ -19,7 +19,7 @@ use vemi_core::{
 
 /// Run the interactive shell against `vault`.
 pub fn run(vault: &Path) -> Result<()> {
-    let (app, _storage) = vemi_runtime::open_with_storage(vault)?;
+    let mut context = Some(vemi_runtime::open_with_storage(vault)?);
     println!("Vemi dev shell — работа с приложением без UI (dev-only).");
     println!("Vault: {}", vault.display());
     println!("Введите `help` для списка команд, `quit` для выхода.");
@@ -45,8 +45,23 @@ pub fn run(vault: &Path) -> Result<()> {
         match tokens[0].as_str() {
             "quit" | "exit" => break,
             "help" | "?" => print_help(),
+            "doctor" if tokens.iter().any(|token| token == "--repair") => {
+                // The explicit repair needs the exclusive writer lock. Close the
+                // current app first, then reopen the same Vault for this session.
+                drop(context.take());
+                let repair = vemi_storage::Vault::repair_index(vault);
+                context = Some(vemi_runtime::open_with_storage(vault)?);
+                match repair {
+                    Ok(()) => {
+                        println!("индекс пересобран");
+                        print_diagnosis(&context.as_ref().expect("reopened Vault").1.diagnose());
+                    }
+                    Err(error) => println!("ошибка: {error}"),
+                }
+            }
             _ => {
-                if let Err(error) = dispatch(&app, vault, &tokens) {
+                let (app, storage) = context.as_ref().expect("open Vault");
+                if let Err(error) = dispatch(app, storage, &tokens) {
                     println!("ошибка: {error}");
                 }
             }
@@ -55,7 +70,7 @@ pub fn run(vault: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(app: &App, vault: &Path, tokens: &[String]) -> Result<()> {
+fn dispatch(app: &App, storage: &vemi_storage::Vault, tokens: &[String]) -> Result<()> {
     match tokens[0].as_str() {
         "status" => {
             println!("провайдер анализа: {}", app.analysis_label());
@@ -136,36 +151,35 @@ fn dispatch(app: &App, vault: &Path, tokens: &[String]) -> Result<()> {
             }
         }
         "doctor" => {
-            if tokens.iter().any(|t| t == "--repair") {
-                vemi_storage::Vault::repair_index(vault)?;
-                println!("индекс пересобран");
-            }
-            let report = vemi_storage::diagnostics::doctor(vault);
-            for f in &report.findings {
-                println!(
-                    "{} [{}] {} {}",
-                    f.level,
-                    f.code,
-                    f.material_id.as_deref().unwrap_or(""),
-                    f.message
-                );
-            }
-            println!(
-                "проверено материалов: {}  находок: {}",
-                report.materials,
-                report.findings.len()
-            );
+            print_diagnosis(&storage.diagnose());
         }
         "backup" => {
             let destination = tokens
                 .get(1)
                 .ok_or_else(|| DomainError::Invalid("нужен путь назначения".into()))?;
-            let manifest = vemi_storage::backup::backup(vault, Path::new(destination))?;
+            let manifest = storage.backup(Path::new(destination))?;
             println!("бэкап: {} файлов", manifest.entries.len());
         }
         other => println!("неизвестная команда: {other} (см. help)"),
     }
     Ok(())
+}
+
+fn print_diagnosis(report: &vemi_storage::diagnostics::Report) {
+    for finding in &report.findings {
+        println!(
+            "{} [{}] {} {}",
+            finding.level,
+            finding.code,
+            finding.material_id.as_deref().unwrap_or(""),
+            finding.message
+        );
+    }
+    println!(
+        "проверено материалов: {}  находок: {}",
+        report.materials,
+        report.findings.len()
+    );
 }
 
 /// `capture` повторяет поведение приложения: весь текст идёт в `body`, а название

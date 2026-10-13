@@ -80,3 +80,32 @@ fn malformed_input_reports_error_and_keeps_shell_running() {
     assert!(output.contains("Команды (явные"));
     assert!(!output.contains("# незакрытая строка"));
 }
+
+#[test]
+fn doctor_backup_and_repair_work_while_shell_keeps_a_vault_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("vault");
+    let backup = temp.path().join("backup");
+    let output = run_shell(
+        &vault,
+        &format!(
+            "capture text \"local canonical body\"\ndoctor\nbackup \"{}\"\ndoctor --repair\nlist\nquit\n",
+            backup.display()
+        ),
+        true,
+    );
+    assert!(!output.contains("ошибка:"), "{output}");
+    assert!(!output.contains("index_busy"), "{output}");
+    assert!(output.contains("OK [healthy]"), "{output}");
+    assert!(output.contains("проверено материалов: 1"), "{output}");
+    assert!(output.contains("бэкап:"));
+    assert!(output.contains("индекс пересобран"));
+    assert!(backup.join("backup-manifest.json").exists());
+
+    let id = output
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("capture output should show the material id");
+    let reopened = run_shell(&vault, &format!("show {id}\nquit\n"), false);
+    assert!(reopened.contains("local canonical body"));
+}
