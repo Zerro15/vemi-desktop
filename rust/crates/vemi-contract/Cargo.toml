@@ -11,7 +11,10 @@ vemi-app = { path = "../vemi-app" }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 vemi-runtime = { path = "../vemi-runtime" }
