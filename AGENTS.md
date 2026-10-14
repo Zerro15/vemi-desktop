@@ -13,3 +13,11 @@
 - Сначала Issue и нужные символы; docs — в architecture.md и CONTRIBUTING.md, не дублировать их здесь.
 - По умолчанию один агент; до двух независимых read-only Explorer/Reviewer, Luna Low, без вложенной делегации.
 - Docs проверять по формату; cargo/UI CI подключать только с соответствующим кодом.
+
+## Git identity и AI
+- Перед commit соблюдать раздел «Авторство и AI-инструменты» из CONTRIBUTING.md.
+- AI не становится автором commit и не добавляет AI co-author/generated-by trailers.
+- Для сессии Богдана проверять repo-local identity: `Bogdan <115889923+Zerro15@users.noreply.github.com>`.
+- Для любого другого участника сохранять его собственную identity; не выдавать его работу за Богдана и наоборот.
+- Bot-native review/comment/check не маскировать под человека; для commit предпочитать normal git push от human identity.
+
