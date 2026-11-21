@@ -6,8 +6,8 @@
 
 use crate::id::Id;
 use crate::model::{ActionKind, Analysis, DerivedAction};
-use crate::timeparse::{MatchKind, ParseContext, TimeMatch, parse, utc_at};
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::timeparse::{MatchKind, ParseContext, TimeMatch, parse, task_calendar_deadline, utc_at};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 
 /// Honest provider label for the local rules engine (no model, no quality claims).
 pub const PROVIDER: &str = "rules: local (no model)";
@@ -76,11 +76,39 @@ const FILLERS: &[&str] = &[
     "кстати",
 ];
 
-/// Analyze text locally and return suggestions (empty when no signal).
+/// Calendar used for relative task deadlines. Event suggestions use the UTC clock.
+#[derive(Debug, Clone, Copy)]
+pub enum TaskCalendar {
+    Utc,
+    SystemLocal,
+}
+
+impl TaskCalendar {
+    fn date_at(self, instant: DateTime<Utc>) -> NaiveDate {
+        match self {
+            Self::Utc => instant.date_naive(),
+            Self::SystemLocal => instant.with_timezone(&Local).date_naive(),
+        }
+    }
+}
+
+/// Analyze text locally using the UTC calendar.
 pub fn analyze(text: &str, now: DateTime<Utc>, material_id: Id) -> Analysis {
+    analyze_with_task_calendar(text, now, material_id, TaskCalendar::Utc)
+}
+
+/// Analyze text locally using the selected calendar for relative task deadlines.
+pub fn analyze_with_task_calendar(
+    text: &str,
+    now: DateTime<Utc>,
+    material_id: Id,
+    calendar: TaskCalendar,
+) -> Analysis {
     Analysis {
         provider: PROVIDER.into(),
-        suggested_actions: extract_actions(text, now, material_id),
+        suggested_actions: extract_actions_with_task_calendar(text, now, material_id, |instant| {
+            calendar.date_at(instant)
+        }),
         ..Default::default()
     }
 }
@@ -92,6 +120,15 @@ pub fn analyze(text: &str, now: DateTime<Utc>, material_id: Id) -> Analysis {
 /// expressed through `confidence` (keyword + concrete time → high, fragmentary phrases
 /// → low) instead of dropping the suggestion.
 pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<DerivedAction> {
+    extract_actions_with_task_calendar(text, now, material_id, |instant| instant.date_naive())
+}
+
+fn extract_actions_with_task_calendar(
+    text: &str,
+    now: DateTime<Utc>,
+    material_id: Id,
+    task_date_at: impl Fn(DateTime<Utc>) -> NaiveDate,
+) -> Vec<DerivedAction> {
     let lower = text.to_lowercase();
     let parsed = parse(text, &ParseContext::new(now));
 
@@ -152,7 +189,7 @@ pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<D
     let confidence = (confidence.clamp(0.0, 0.9) * 100.0).round() as u8;
 
     let (due, start, end) = match kind {
-        ActionKind::Task => (deadline_of(&parsed), None, None),
+        ActionKind::Task => (deadline_of(parsed.as_ref(), now, task_date_at), None, None),
         ActionKind::Event => {
             let (s, e) = event_window(&parsed, now);
             (None, s, e)
@@ -173,14 +210,16 @@ pub fn extract_actions(text: &str, now: DateTime<Utc>, material_id: Id) -> Vec<D
     }]
 }
 
-fn deadline_of(parsed: &Option<TimeMatch>) -> Option<NaiveDate> {
-    match parsed {
-        Some(TimeMatch {
-            period: Some(p), ..
-        }) => Some(p.end),
-        Some(TimeMatch { date: Some(d), .. }) => Some(*d),
-        _ => None,
+fn deadline_of(
+    parsed: Option<&TimeMatch>,
+    now: DateTime<Utc>,
+    task_date_at: impl Fn(DateTime<Utc>) -> NaiveDate,
+) -> Option<NaiveDate> {
+    let parsed = parsed?;
+    if parsed.kind == MatchKind::Relative {
+        return parsed.resolved.map(task_date_at);
     }
+    task_calendar_deadline(parsed, now.date_naive(), task_date_at(now))
 }
 
 fn event_window(
@@ -249,7 +288,7 @@ fn capitalize_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Timelike;
+    use chrono::{FixedOffset, Timelike};
 
     /// Monday, 28 September 2026, 13:00 UTC.
     fn now() -> DateTime<Utc> {
@@ -262,6 +301,116 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn task_tomorrow_uses_local_calendar_across_month_and_year() {
+        let text = "Позвонить Ивану завтра в 15:00";
+        let material_id = Id::new();
+        for (now, offset, local_due, utc_due) in [
+            (
+                utc_at(d(2026, 1, 31), 20, 0).unwrap(),
+                FixedOffset::east_opt(5 * 3600).unwrap(),
+                d(2026, 2, 2),
+                d(2026, 2, 1),
+            ),
+            (
+                utc_at(d(2027, 1, 1), 1, 0).unwrap(),
+                FixedOffset::west_opt(5 * 3600).unwrap(),
+                d(2027, 1, 1),
+                d(2027, 1, 2),
+            ),
+        ] {
+            let actions = extract_actions_with_task_calendar(text, now, material_id, |instant| {
+                instant.with_timezone(&offset).date_naive()
+            });
+            let [task] = actions.as_slice() else {
+                panic!("expected exactly one task");
+            };
+            assert_eq!(task.kind, ActionKind::Task);
+            assert_eq!(task.title, "Позвонить Ивану");
+            assert_eq!(task.due, Some(local_due));
+            assert_eq!((task.start, task.end), (None, None));
+            assert_eq!(task.evidence, text);
+            assert_eq!(
+                analyze(text, now, material_id).suggested_actions[0].due,
+                Some(utc_due)
+            );
+        }
+    }
+
+    #[test]
+    fn task_weekday_and_weekend_use_local_calendar() {
+        let offset = FixedOffset::east_opt(5 * 3600).unwrap();
+        for (text, utc_day, local_due, utc_due) in [
+            (
+                "подготовь отчёт на выходных",
+                26,
+                d(2026, 10, 4),
+                d(2026, 9, 27),
+            ),
+            (
+                "скинь отчёт до понедельника",
+                28,
+                d(2026, 10, 5),
+                d(2026, 9, 28),
+            ),
+        ] {
+            let now = utc_at(d(2026, 9, utc_day), 22, 0).unwrap();
+            let actions = extract_actions_with_task_calendar(text, now, Id::new(), |instant| {
+                instant.with_timezone(&offset).date_naive()
+            });
+            assert_eq!(actions[0].kind, ActionKind::Task);
+            assert_eq!(actions[0].due, Some(local_due));
+            assert_eq!(extract_actions(text, now, Id::new())[0].due, Some(utc_due));
+        }
+    }
+
+    #[test]
+    fn task_tomorrow_and_elapsed_hours_across_dst() {
+        // Model the fall-back transition in New York without reading the host timezone.
+        let transition = utc_at(d(2026, 11, 1), 6, 0).unwrap();
+        let now = utc_at(d(2026, 11, 1), 4, 30).unwrap();
+        let local_date_at = |instant: DateTime<Utc>| {
+            let hours = if instant < transition { 4 } else { 5 };
+            instant
+                .with_timezone(&FixedOffset::west_opt(hours * 3600).unwrap())
+                .date_naive()
+        };
+        for (text, due) in [
+            ("Позвонить Ивану завтра", d(2026, 11, 2)),
+            // After 24 elapsed hours it is still November 1 locally (23:30).
+            ("Позвонить Ивану через 24 часа", d(2026, 11, 1)),
+        ] {
+            let actions = extract_actions_with_task_calendar(text, now, Id::new(), local_date_at);
+            assert_eq!(actions[0].due, Some(due));
+            assert_eq!((actions[0].start, actions[0].end), (None, None));
+        }
+    }
+
+    #[test]
+    fn task_calendar_preserves_explicit_dates_and_exact_event_hour_in_utc() {
+        let now = utc_at(d(2026, 12, 31), 22, 0).unwrap();
+        let offset = FixedOffset::east_opt(5 * 3600).unwrap();
+        let extract = |text| {
+            extract_actions_with_task_calendar(text, now, Id::new(), |instant| {
+                instant.with_timezone(&offset).date_naive()
+            })
+        };
+        for text in [
+            "Позвонить Ивану 31.12.2026 в 15:00",
+            "Позвонить Ивану 31.12 в 15:00",
+        ] {
+            let actions = extract(text);
+            assert_eq!(actions[0].due, Some(d(2026, 12, 31)));
+        }
+
+        for text in ["Созвон завтра в 15:00", "Созвон 01.01.2027 в 15:00"] {
+            let actions = extract(text);
+            assert_eq!(actions[0].kind, ActionKind::Event);
+            assert_eq!(actions[0].start, utc_at(d(2027, 1, 1), 15, 0));
+            assert_eq!((actions[0].due, actions[0].end), (None, None));
+        }
     }
 
     #[test]

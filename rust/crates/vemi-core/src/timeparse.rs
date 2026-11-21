@@ -206,6 +206,29 @@ pub fn parse(text: &str, ctx: &ParseContext) -> Option<TimeMatch> {
     })
 }
 
+/// Re-evaluate the calendar-relative portion of a task deadline using its local day.
+pub(crate) fn task_calendar_deadline(
+    parsed: &TimeMatch,
+    utc_today: NaiveDate,
+    task_today: NaiveDate,
+) -> Option<NaiveDate> {
+    if task_today == utc_today {
+        return parsed.period.map(|period| period.end).or(parsed.date);
+    }
+
+    let toks = tokenize(&parsed.raw);
+    if parsed.period.is_some() {
+        return find_weekend(&toks, task_today).map(|(period, _)| period.end);
+    }
+    // Keep the existing interpretation of explicit dates, including those without a year.
+    if find_explicit_date(&toks, utc_today).is_some() {
+        return parsed.date;
+    }
+    find_relative_day(&toks, task_today)
+        .or_else(|| find_weekday_date(&toks, task_today))
+        .map(|(date, _)| date)
+}
+
 /// Convenience wrapper: parse with an explicit "now".
 pub fn parse_at(text: &str, now: DateTime<Utc>) -> Option<TimeMatch> {
     parse(text, &ParseContext::new(now))

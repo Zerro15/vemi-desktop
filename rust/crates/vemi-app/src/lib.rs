@@ -8,6 +8,7 @@ use vemi_core::{
         AnalysisLocation, AnalysisProvider, Capture, Change, Clock, EditorDocument,
         EditorRecoveryDraft, MaterialRepository, SyncProvider, SyncReceipt,
     },
+    rules::{self, TaskCalendar},
 };
 
 pub struct App {
@@ -204,10 +205,18 @@ impl AnalysisProvider for NoopAnalysis {
 /// Local deterministic rules provider: no network, no model. Proposes actions only.
 pub struct RulesAnalysis {
     clock: Arc<dyn Clock>,
+    task_calendar: TaskCalendar,
 }
 impl RulesAnalysis {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock }
+        Self::with_task_calendar(clock, TaskCalendar::Utc)
+    }
+
+    pub fn with_task_calendar(clock: Arc<dyn Clock>, task_calendar: TaskCalendar) -> Self {
+        Self {
+            clock,
+            task_calendar,
+        }
     }
 }
 impl AnalysisProvider for RulesAnalysis {
@@ -215,16 +224,17 @@ impl AnalysisProvider for RulesAnalysis {
         AnalysisLocation::Local
     }
     fn label(&self) -> &'static str {
-        vemi_core::rules::PROVIDER
+        rules::PROVIDER
     }
     fn analyzes_on_capture(&self) -> bool {
         true
     }
     fn analyze(&self, material: &Material) -> Result<Analysis> {
-        Ok(vemi_core::rules::analyze(
+        Ok(rules::analyze_with_task_calendar(
             &material.body,
             self.clock.now(),
             material.id,
+            self.task_calendar,
         ))
     }
 }
