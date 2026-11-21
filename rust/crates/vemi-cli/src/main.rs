@@ -289,8 +289,11 @@ fn run_one_shot(vault: PathBuf, command: Command) -> Result<serde_json::Value> {
             serde_json::to_value(app.update(id, revision, metadata)?)
         }
         Command::Confirm { id, revision, text } => {
-            let metadata = app.get(id)?.metadata;
-            serde_json::to_value(app.confirm(id, revision, text, metadata, vec![])?)
+            let current = app.get(id)?;
+            // A one-shot confirm edits the memory text; it must not silently
+            // remove actions that were already explicitly accepted.
+            let actions = current.actions.iter().map(shell::draft_from).collect();
+            serde_json::to_value(app.confirm(id, revision, text, current.metadata, actions)?)
         }
         Command::Delete { id, revision } => serde_json::to_value(app.delete(id, revision)?),
         Command::Reanalyze { id, revision } => serde_json::to_value(app.reanalyze(id, revision)?),
