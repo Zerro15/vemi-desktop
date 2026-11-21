@@ -285,11 +285,11 @@ describe('Alpha local desktop UI', () => {
     await act(async () => { resolveSecond(api.items[1]); });
     await screen.findByRole('heading', { level: 2, name: 'second note' });
   });
-  it('shows a suggested task with localized due date and selects high confidence by default', async () => {
-    await captured([action()]);
+  it('shows only the due date for a suggested task and selects high confidence by default', async () => {
+    await captured([action({ evidence: 'скинь отчёт завтра в 15:00' })]);
     expect(screen.getByRole('region', { name: 'Предложенные действия' })).toBeTruthy();
     expect(screen.getByText('Задача: Скинь отчёт')).toBeTruthy();
-    expect(screen.getByText(/до 09\.10\.2026/)).toBeTruthy();
+    expect(screen.getByText(/до 09\.10\.2026/).textContent?.trim()).toBe('· до 09.10.2026');
     expect(screen.getByText('Высокая уверенность')).toBeTruthy();
     expect((screen.getByRole('checkbox', { name: 'Добавить' }) as HTMLInputElement).checked).toBe(true);
   });

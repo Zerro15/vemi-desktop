@@ -49,6 +49,19 @@ folder picker, then calls the existing Rust backup implementation while the Vaul
 lock remains held. The destination is a new timestamped folder; source files are checksummed
 and verified before the manifest is published. The UI never receives filesystem paths.
 
+## Календарь предложенных действий
+
+Native Desktop явно выбирает системную часовую зону для относительных сроков задач.
+«Завтра», дни недели и выходные считаются от локальной даты в момент анализа.
+«Через N часов/дней» сохраняет расчёт по истёкшему времени в UTC, а дата срока
+берётся в выбранной зоне на момент окончания интервала. CLI использует календарь UTC.
+Явные даты сохраняют прежнюю интерпретацию, включая даты без указанного года.
+
+Срок задачи `due` передаётся как дата `YYYY-MM-DD`. У «позвонить завтра в 15:00»
+предлагается только дата, а исходная фраза сохраняется в `evidence`.
+Предложенные события по-прежнему интерпретируются и отображаются в UTC.
+Их `start` и `end` передаются как моменты времени RFC3339.
+
 ## Alpha UI
 `inboxOnly` (optional false) фильтрует неподтверждённые материалы до pagination.
 UI хранит capture/edit drafts локально в WebView; revision черновика сохраняется для CAS.

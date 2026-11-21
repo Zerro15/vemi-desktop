@@ -190,16 +190,19 @@ fn main() {
             let root = std::env::var_os("VEMI_SMOKE_VAULT")
                 .map(std::path::PathBuf::from)
                 .unwrap_or(root);
-            let engine = vemi_runtime::open_with_storage(&root)
-                .map(|(local, storage)| Engine {
-                    app: Ok(Arc::new(local)),
-                    storage: Ok(storage),
-                })
-                .map_err(CommandError::from)
-                .unwrap_or_else(|error| Engine {
-                    app: Err(error.clone()),
-                    storage: Err(error),
-                });
+            let engine = vemi_runtime::open_with_storage_and_task_calendar(
+                &root,
+                vemi_runtime::TaskCalendar::SystemLocal,
+            )
+            .map(|(local, storage)| Engine {
+                app: Ok(Arc::new(local)),
+                storage: Ok(storage),
+            })
+            .map_err(CommandError::from)
+            .unwrap_or_else(|error| Engine {
+                app: Err(error.clone()),
+                storage: Err(error),
+            });
             app.manage(engine);
             let config = &app.config().app.windows[0];
             let builder = tauri::WebviewWindowBuilder::from_config(app, config)?;
