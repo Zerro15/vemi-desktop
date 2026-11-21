@@ -109,3 +109,96 @@ fn doctor_backup_and_repair_work_while_shell_keeps_a_vault_open() {
     let reopened = run_shell(&vault, &format!("show {id}\nquit\n"), false);
     assert!(reopened.contains("local canonical body"));
 }
+
+fn get_material(vault: &std::path::Path, id: &str) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_vemi-dev"))
+        .arg("--vault")
+        .arg(vault)
+        .arg("get")
+        .arg(id)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn repeat_accept_keeps_one_action_and_its_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("vault");
+    let captured = run_shell(
+        &vault,
+        "capture text \"Позвонить куратору завтра\"\nquit\n",
+        true,
+    );
+    let id = captured
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("capture must print full material ID");
+
+    let first = run_shell(&vault, &format!("confirm {id} --accept\nquit\n"), true);
+    assert!(!first.contains("ошибка:"), "{first}");
+    let accepted = get_material(&vault, id);
+    assert_eq!(accepted["actions"].as_array().unwrap().len(), 1);
+    let action_id = accepted["actions"][0]["id"].clone();
+
+    let second = run_shell(&vault, &format!("confirm {id} --accept\nquit\n"), false);
+    assert!(!second.contains("ошибка:"), "{second}");
+    let repeated = get_material(&vault, id);
+    assert_eq!(repeated["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(repeated["actions"][0]["id"], action_id);
+
+    let without_accept = run_shell(&vault, &format!("confirm {id}\nquit\n"), true);
+    assert!(!without_accept.contains("ошибка:"), "{without_accept}");
+    let preserved = get_material(&vault, id);
+    assert_eq!(preserved["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(preserved["actions"][0]["id"], action_id);
+}
+
+#[test]
+fn one_shot_confirm_preserves_accepted_action_and_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("vault");
+    let captured = run_shell(
+        &vault,
+        "capture text \"Сдать отчёт до пятницы\"\nquit\n",
+        true,
+    );
+    let id = captured
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .expect("capture must print full material ID");
+    let accepted = run_shell(&vault, &format!("confirm {id} --accept\nquit\n"), true);
+    assert!(!accepted.contains("ошибка:"), "{accepted}");
+
+    let before = get_material(&vault, id);
+    assert_eq!(before["actions"].as_array().unwrap().len(), 1);
+    let action_id = before["actions"][0]["id"].clone();
+    let revision = before["revision"].as_u64().unwrap().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_vemi-dev"))
+        .arg("--vault")
+        .arg(&vault)
+        .arg("confirm")
+        .arg(id)
+        .arg(&revision)
+        .arg("Обновлённая память")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let confirmed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(confirmed["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(confirmed["actions"][0]["id"], action_id);
+    assert_eq!(confirmed["confirmed"]["text"], "Обновлённая память");
+
+    let reopened = get_material(&vault, id);
+    assert_eq!(reopened["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(reopened["actions"][0]["id"], action_id);
+}

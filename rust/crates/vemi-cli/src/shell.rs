@@ -284,7 +284,19 @@ fn dispatch_confirm(app: &App, tokens: &[String]) -> Result<()> {
     };
     let mut actions: Vec<ActionDraft> = current.actions.iter().map(draft_from).collect();
     if accept {
-        actions.extend(current.analysis.suggested_actions.iter().map(draft_from));
+        for suggestion in &current.analysis.suggested_actions {
+            // Confirm matches retained action IDs by these semantic fields.
+            // Avoid offering an already-accepted action a second time.
+            if !actions.iter().any(|existing| {
+                existing.kind == suggestion.kind
+                    && existing.title == suggestion.title
+                    && existing.due == suggestion.due
+                    && existing.start == suggestion.start
+                    && existing.end == suggestion.end
+            }) {
+                actions.push(draft_from(suggestion));
+            }
+        }
     }
     let confirmed = app.confirm(
         id,
@@ -378,7 +390,7 @@ fn require<'a>(value: Option<&'a String>, message: &str) -> Result<&'a str> {
         .ok_or_else(|| DomainError::Invalid(message.into()))
 }
 
-fn draft_from(action: &DerivedAction) -> ActionDraft {
+pub(crate) fn draft_from(action: &DerivedAction) -> ActionDraft {
     ActionDraft {
         kind: action.kind,
         title: action.title.clone(),
