@@ -1,0 +1,802 @@
+{
+  "schemaVersion": 1,
+  "generatedAtUtc": "2026-10-11T14:06:23.2530055Z",
+  "seed": 1729,
+  "repetitions": 5,
+  "percentiles": "nearest-rank",
+  "method": "Fresh deterministic synthetic Vault per sample; release CLI; command timings are end-to-end Rust storage calls (refresh/reconcile + SQLite + deserialization where applicable). processWallMs also includes CLI process startup. Warm OS page cache; no disk-cold claim.",
+  "runs": [
+    {
+      "count": 100,
+      "repeat": 1,
+      "seed": 1729,
+      "processWallMs": 1142.744,
+      "timings": {
+        "captureTextMs": 4,
+        "coldOpenMs": 75,
+        "doctorMs": 69,
+        "fixtureIndexMs": 128,
+        "ftsSearchMs": 73,
+        "fullReindexMs": 81,
+        "getMaterialMs": 59,
+        "listFirstPageMs": 71,
+        "softDeleteMs": 76,
+        "sqliteRebuildMs": 92,
+        "updateMetadataMs": 71
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 100,
+      "repeat": 2,
+      "seed": 1729,
+      "processWallMs": 1056.738,
+      "timings": {
+        "captureTextMs": 5,
+        "coldOpenMs": 81,
+        "doctorMs": 58,
+        "fixtureIndexMs": 124,
+        "ftsSearchMs": 82,
+        "fullReindexMs": 110,
+        "getMaterialMs": 76,
+        "listFirstPageMs": 68,
+        "softDeleteMs": 68,
+        "sqliteRebuildMs": 79,
+        "updateMetadataMs": 74
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 100,
+      "repeat": 3,
+      "seed": 1729,
+      "processWallMs": 842.265,
+      "timings": {
+        "captureTextMs": 3,
+        "coldOpenMs": 58,
+        "doctorMs": 54,
+        "fixtureIndexMs": 87,
+        "ftsSearchMs": 64,
+        "fullReindexMs": 70,
+        "getMaterialMs": 53,
+        "listFirstPageMs": 58,
+        "softDeleteMs": 60,
+        "sqliteRebuildMs": 82,
+        "updateMetadataMs": 53
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 100,
+      "repeat": 4,
+      "seed": 1729,
+      "processWallMs": 1152.032,
+      "timings": {
+        "captureTextMs": 5,
+        "coldOpenMs": 83,
+        "doctorMs": 68,
+        "fixtureIndexMs": 120,
+        "ftsSearchMs": 81,
+        "fullReindexMs": 88,
+        "getMaterialMs": 86,
+        "listFirstPageMs": 74,
+        "softDeleteMs": 88,
+        "sqliteRebuildMs": 105,
+        "updateMetadataMs": 101
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 100,
+      "repeat": 5,
+      "seed": 1729,
+      "processWallMs": 1014.278,
+      "timings": {
+        "captureTextMs": 3,
+        "coldOpenMs": 73,
+        "doctorMs": 53,
+        "fixtureIndexMs": 120,
+        "ftsSearchMs": 75,
+        "fullReindexMs": 82,
+        "getMaterialMs": 75,
+        "listFirstPageMs": 74,
+        "softDeleteMs": 68,
+        "sqliteRebuildMs": 81,
+        "updateMetadataMs": 68
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 1000,
+      "repeat": 1,
+      "seed": 1729,
+      "processWallMs": 9442.082,
+      "timings": {
+        "captureTextMs": 6,
+        "coldOpenMs": 749,
+        "doctorMs": 586,
+        "fixtureIndexMs": 1287,
+        "ftsSearchMs": 738,
+        "fullReindexMs": 986,
+        "getMaterialMs": 679,
+        "listFirstPageMs": 801,
+        "softDeleteMs": 565,
+        "sqliteRebuildMs": 1037,
+        "updateMetadataMs": 623
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 1000,
+      "repeat": 2,
+      "seed": 1729,
+      "processWallMs": 10463.792,
+      "timings": {
+        "captureTextMs": 8,
+        "coldOpenMs": 1054,
+        "doctorMs": 704,
+        "fixtureIndexMs": 1442,
+        "ftsSearchMs": 761,
+        "fullReindexMs": 1250,
+        "getMaterialMs": 675,
+        "listFirstPageMs": 703,
+        "softDeleteMs": 672,
+        "sqliteRebuildMs": 1083,
+        "updateMetadataMs": 708
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 1000,
+      "repeat": 3,
+      "seed": 1729,
+      "processWallMs": 21451.306,
+      "timings": {
+        "captureTextMs": 11,
+        "coldOpenMs": 1659,
+        "doctorMs": 1356,
+        "fixtureIndexMs": 3186,
+        "ftsSearchMs": 1615,
+        "fullReindexMs": 2471,
+        "getMaterialMs": 1764,
+        "listFirstPageMs": 1490,
+        "softDeleteMs": 1691,
+        "sqliteRebuildMs": 2353,
+        "updateMetadataMs": 1729
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 1000,
+      "repeat": 4,
+      "seed": 1729,
+      "processWallMs": 14459.208,
+      "timings": {
+        "captureTextMs": 14,
+        "coldOpenMs": 1019,
+        "doctorMs": 628,
+        "fixtureIndexMs": 1690,
+        "ftsSearchMs": 1061,
+        "fullReindexMs": 1771,
+        "getMaterialMs": 1293,
+        "listFirstPageMs": 1264,
+        "softDeleteMs": 937,
+        "sqliteRebuildMs": 1567,
+        "updateMetadataMs": 1015
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 1000,
+      "repeat": 5,
+      "seed": 1729,
+      "processWallMs": 45824.123,
+      "timings": {
+        "captureTextMs": 307,
+        "coldOpenMs": 1238,
+        "doctorMs": 1034,
+        "fixtureIndexMs": 11985,
+        "ftsSearchMs": 601,
+        "fullReindexMs": 2132,
+        "getMaterialMs": 432,
+        "listFirstPageMs": 447,
+        "softDeleteMs": 4835,
+        "sqliteRebuildMs": 2433,
+        "updateMetadataMs": 1595
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 10000,
+      "repeat": 1,
+      "seed": 1729,
+      "processWallMs": 420593.448,
+      "timings": {
+        "captureTextMs": 19,
+        "coldOpenMs": 5611,
+        "doctorMs": 5365,
+        "fixtureIndexMs": 133395,
+        "ftsSearchMs": 6712,
+        "fullReindexMs": 97506,
+        "getMaterialMs": 4946,
+        "listFirstPageMs": 5451,
+        "softDeleteMs": 5359,
+        "sqliteRebuildMs": 88414,
+        "updateMetadataMs": 5110
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 10000,
+      "repeat": 2,
+      "seed": 1729,
+      "processWallMs": 337395.885,
+      "timings": {
+        "captureTextMs": 186,
+        "coldOpenMs": 6578,
+        "doctorMs": 5420,
+        "fixtureIndexMs": 91543,
+        "ftsSearchMs": 5025,
+        "fullReindexMs": 111100,
+        "getMaterialMs": 4692,
+        "listFirstPageMs": 5047,
+        "softDeleteMs": 5567,
+        "sqliteRebuildMs": 87127,
+        "updateMetadataMs": 4517
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 10000,
+      "repeat": 3,
+      "seed": 1729,
+      "processWallMs": 308948.724,
+      "timings": {
+        "captureTextMs": 817,
+        "coldOpenMs": 6024,
+        "doctorMs": 4499,
+        "fixtureIndexMs": 84513,
+        "ftsSearchMs": 5098,
+        "fullReindexMs": 86431,
+        "getMaterialMs": 4700,
+        "listFirstPageMs": 5301,
+        "softDeleteMs": 4976,
+        "sqliteRebuildMs": 85538,
+        "updateMetadataMs": 11066
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 10000,
+      "repeat": 4,
+      "seed": 1729,
+      "processWallMs": 313806.164,
+      "timings": {
+        "captureTextMs": 21,
+        "coldOpenMs": 5781,
+        "doctorMs": 4110,
+        "fixtureIndexMs": 101101,
+        "ftsSearchMs": 4461,
+        "fullReindexMs": 93294,
+        "getMaterialMs": 4433,
+        "listFirstPageMs": 4507,
+        "softDeleteMs": 4504,
+        "sqliteRebuildMs": 78413,
+        "updateMetadataMs": 4562
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    },
+    {
+      "count": 10000,
+      "repeat": 5,
+      "seed": 1729,
+      "processWallMs": 390714.604,
+      "timings": {
+        "captureTextMs": 22,
+        "coldOpenMs": 6658,
+        "doctorMs": 7795,
+        "fixtureIndexMs": 112022,
+        "ftsSearchMs": 26692,
+        "fullReindexMs": 101015,
+        "getMaterialMs": 5747,
+        "listFirstPageMs": 6763,
+        "softDeleteMs": 5374,
+        "sqliteRebuildMs": 100395,
+        "updateMetadataMs": 6755
+      },
+      "host": {
+        "os": "windows",
+        "arch": "x86_64",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+        "debugBuild": false
+      }
+    }
+  ],
+  "summary": [
+    {
+      "materials": 100,
+      "repetitions": 5,
+      "operations": {
+        "fixtureIndexMs": {
+          "p50": 120.0,
+          "p95": 128.0,
+          "samples": [
+            128.0,
+            124.0,
+            87.0,
+            120.0,
+            120.0
+          ]
+        },
+        "coldOpenMs": {
+          "p50": 75.0,
+          "p95": 83.0,
+          "samples": [
+            75.0,
+            81.0,
+            58.0,
+            83.0,
+            73.0
+          ]
+        },
+        "fullReindexMs": {
+          "p50": 82.0,
+          "p95": 110.0,
+          "samples": [
+            81.0,
+            110.0,
+            70.0,
+            88.0,
+            82.0
+          ]
+        },
+        "ftsSearchMs": {
+          "p50": 75.0,
+          "p95": 82.0,
+          "samples": [
+            73.0,
+            82.0,
+            64.0,
+            81.0,
+            75.0
+          ]
+        },
+        "listFirstPageMs": {
+          "p50": 71.0,
+          "p95": 74.0,
+          "samples": [
+            71.0,
+            68.0,
+            58.0,
+            74.0,
+            74.0
+          ]
+        },
+        "getMaterialMs": {
+          "p50": 75.0,
+          "p95": 86.0,
+          "samples": [
+            59.0,
+            76.0,
+            53.0,
+            86.0,
+            75.0
+          ]
+        },
+        "captureTextMs": {
+          "p50": 4.0,
+          "p95": 5.0,
+          "samples": [
+            4.0,
+            5.0,
+            3.0,
+            5.0,
+            3.0
+          ]
+        },
+        "updateMetadataMs": {
+          "p50": 71.0,
+          "p95": 101.0,
+          "samples": [
+            71.0,
+            74.0,
+            53.0,
+            101.0,
+            68.0
+          ]
+        },
+        "softDeleteMs": {
+          "p50": 68.0,
+          "p95": 88.0,
+          "samples": [
+            76.0,
+            68.0,
+            60.0,
+            88.0,
+            68.0
+          ]
+        },
+        "doctorMs": {
+          "p50": 58.0,
+          "p95": 69.0,
+          "samples": [
+            69.0,
+            58.0,
+            54.0,
+            68.0,
+            53.0
+          ]
+        },
+        "sqliteRebuildMs": {
+          "p50": 82.0,
+          "p95": 105.0,
+          "samples": [
+            92.0,
+            79.0,
+            82.0,
+            105.0,
+            81.0
+          ]
+        }
+      },
+      "processWallMs": {
+        "p50": 1056.738,
+        "p95": 1152.032,
+        "samples": [
+          1142.744,
+          1056.738,
+          842.265,
+          1152.032,
+          1014.278
+        ]
+      }
+    },
+    {
+      "materials": 1000,
+      "repetitions": 5,
+      "operations": {
+        "fixtureIndexMs": {
+          "p50": 1690.0,
+          "p95": 11985.0,
+          "samples": [
+            1287.0,
+            1442.0,
+            3186.0,
+            1690.0,
+            11985.0
+          ]
+        },
+        "coldOpenMs": {
+          "p50": 1054.0,
+          "p95": 1659.0,
+          "samples": [
+            749.0,
+            1054.0,
+            1659.0,
+            1019.0,
+            1238.0
+          ]
+        },
+        "fullReindexMs": {
+          "p50": 1771.0,
+          "p95": 2471.0,
+          "samples": [
+            986.0,
+            1250.0,
+            2471.0,
+            1771.0,
+            2132.0
+          ]
+        },
+        "ftsSearchMs": {
+          "p50": 761.0,
+          "p95": 1615.0,
+          "samples": [
+            738.0,
+            761.0,
+            1615.0,
+            1061.0,
+            601.0
+          ]
+        },
+        "listFirstPageMs": {
+          "p50": 801.0,
+          "p95": 1490.0,
+          "samples": [
+            801.0,
+            703.0,
+            1490.0,
+            1264.0,
+            447.0
+          ]
+        },
+        "getMaterialMs": {
+          "p50": 679.0,
+          "p95": 1764.0,
+          "samples": [
+            679.0,
+            675.0,
+            1764.0,
+            1293.0,
+            432.0
+          ]
+        },
+        "captureTextMs": {
+          "p50": 11.0,
+          "p95": 307.0,
+          "samples": [
+            6.0,
+            8.0,
+            11.0,
+            14.0,
+            307.0
+          ]
+        },
+        "updateMetadataMs": {
+          "p50": 1015.0,
+          "p95": 1729.0,
+          "samples": [
+            623.0,
+            708.0,
+            1729.0,
+            1015.0,
+            1595.0
+          ]
+        },
+        "softDeleteMs": {
+          "p50": 937.0,
+          "p95": 4835.0,
+          "samples": [
+            565.0,
+            672.0,
+            1691.0,
+            937.0,
+            4835.0
+          ]
+        },
+        "doctorMs": {
+          "p50": 704.0,
+          "p95": 1356.0,
+          "samples": [
+            586.0,
+            704.0,
+            1356.0,
+            628.0,
+            1034.0
+          ]
+        },
+        "sqliteRebuildMs": {
+          "p50": 1567.0,
+          "p95": 2433.0,
+          "samples": [
+            1037.0,
+            1083.0,
+            2353.0,
+            1567.0,
+            2433.0
+          ]
+        }
+      },
+      "processWallMs": {
+        "p50": 14459.208,
+        "p95": 45824.123,
+        "samples": [
+          9442.082,
+          10463.792,
+          21451.306,
+          14459.208,
+          45824.123
+        ]
+      }
+    },
+    {
+      "materials": 10000,
+      "repetitions": 5,
+      "operations": {
+        "fixtureIndexMs": {
+          "p50": 101101.0,
+          "p95": 133395.0,
+          "samples": [
+            133395.0,
+            91543.0,
+            84513.0,
+            101101.0,
+            112022.0
+          ]
+        },
+        "coldOpenMs": {
+          "p50": 6024.0,
+          "p95": 6658.0,
+          "samples": [
+            5611.0,
+            6578.0,
+            6024.0,
+            5781.0,
+            6658.0
+          ]
+        },
+        "fullReindexMs": {
+          "p50": 97506.0,
+          "p95": 111100.0,
+          "samples": [
+            97506.0,
+            111100.0,
+            86431.0,
+            93294.0,
+            101015.0
+          ]
+        },
+        "ftsSearchMs": {
+          "p50": 5098.0,
+          "p95": 26692.0,
+          "samples": [
+            6712.0,
+            5025.0,
+            5098.0,
+            4461.0,
+            26692.0
+          ]
+        },
+        "listFirstPageMs": {
+          "p50": 5301.0,
+          "p95": 6763.0,
+          "samples": [
+            5451.0,
+            5047.0,
+            5301.0,
+            4507.0,
+            6763.0
+          ]
+        },
+        "getMaterialMs": {
+          "p50": 4700.0,
+          "p95": 5747.0,
+          "samples": [
+            4946.0,
+            4692.0,
+            4700.0,
+            4433.0,
+            5747.0
+          ]
+        },
+        "captureTextMs": {
+          "p50": 22.0,
+          "p95": 817.0,
+          "samples": [
+            19.0,
+            186.0,
+            817.0,
+            21.0,
+            22.0
+          ]
+        },
+        "updateMetadataMs": {
+          "p50": 5110.0,
+          "p95": 11066.0,
+          "samples": [
+            5110.0,
+            4517.0,
+            11066.0,
+            4562.0,
+            6755.0
+          ]
+        },
+        "softDeleteMs": {
+          "p50": 5359.0,
+          "p95": 5567.0,
+          "samples": [
+            5359.0,
+            5567.0,
+            4976.0,
+            4504.0,
+            5374.0
+          ]
+        },
+        "doctorMs": {
+          "p50": 5365.0,
+          "p95": 7795.0,
+          "samples": [
+            5365.0,
+            5420.0,
+            4499.0,
+            4110.0,
+            7795.0
+          ]
+        },
+        "sqliteRebuildMs": {
+          "p50": 87127.0,
+          "p95": 100395.0,
+          "samples": [
+            88414.0,
+            87127.0,
+            85538.0,
+            78413.0,
+            100395.0
+          ]
+        }
+      },
+      "processWallMs": {
+        "p50": 337395.885,
+        "p95": 420593.448,
+        "samples": [
+          420593.448,
+          337395.885,
+          308948.724,
+          313806.164,
+          390714.604
+        ]
+      }
+    }
+  ],
+  "scratchDirectory": "%TEMP%\\vemi-perf60-d17168d8b87b48c99163c6e2e8102619"
+}

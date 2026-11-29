@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { App } from '../App';
 import type { VemiApi, MaterialDto } from '../api';
-import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage, EditorRecoveryDraftDto, SaveEditorDocumentRequest, SaveEditorRecoveryDraftRequest } from '../../../../bindings/types';
+import type { ActionDto, CaptureTextRequest, CaptureUrlRequest, CaptureFileRequest, ListRequest, UpdateRequest, ConfirmRequest, MutationRequest, SearchRequest, PolicyRequest, AiRequest, MaterialPage, EditorRecoveryDraftDto, SaveEditorDocumentRequest, SaveEditorRecoveryDraftRequest, MaterialChanged } from '../../../../bindings/types';
 const materialId = '00000000-0000-7000-8000-000000000001';
 function action(overrides: Partial<ActionDto> = {}): ActionDto {
   return { id: 'action-1', materialId, kind: 'task', title: 'Скинь отчёт', due: '2026-10-09', start: null, end: null,
@@ -21,7 +21,7 @@ class FakeApi implements VemiApi {
   items: MaterialDto[] = [];
   confirmRequests: ConfirmRequest[] = [];
   removed = vi.fn();
-  changed: () => void = () => {};
+  changed: (event?: MaterialChanged) => void = () => {};
   closeRequested: (() => Promise<boolean>) | null = null;
   async captureText(r: CaptureTextRequest) { const id = this.items.length === 0 ? materialId : materialId.replace(/1$/, String(this.items.length + 1)); const m = fixture(r, id); m.analysis.suggestedActions = this.suggestions.map(a => ({ ...a, materialId: id })); m.actions = this.initialActions.map(a => ({ ...a, materialId: id })); this.items.push(m); return m; }
   async captureUrl(r: CaptureUrlRequest) { const m = await this.captureText(r); m.kind = 'url'; m.url = r.url; return m; }
@@ -47,7 +47,7 @@ class FakeApi implements VemiApi {
   async onCloseRequested(handler: () => Promise<boolean>) { this.closeRequested = handler; return this.removed; }
   async requestClose() { return this.closeRequested ? !(await this.closeRequested()) : false; }
   async status() { return { contractVersion: 1, offline: true, syncSupported: false, cloudAiSupported: false, localAiProvider: 'noop: no model' }; }
-  async subscribe(changed: () => void) { this.changed = changed; return [this.removed]; }
+  async subscribe(changed: (event: MaterialChanged) => void) { this.changed = (event = { id: materialId, revision: (this.items[0]?.revision ?? 1) + 1 }) => changed(event); return [this.removed]; }
 }
 async function captured(suggestions: ActionDto[] = [], actions: ActionDto[] = []) {
   const api = new FakeApi(suggestions, actions); const user = userEvent.setup(); const rendered = render(<App api={api} />);
@@ -63,6 +63,69 @@ function existingActions(count: number) {
   }));
 }
 describe('Alpha local desktop UI', () => {
+  it('uses the mutation refresh for its material:changed event instead of refreshing the Vault twice', async () => {
+    const api = new FakeApi();
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Главная' })).toBeTruthy());
+    const list = vi.spyOn(api, 'listMaterials');
+    list.mockClear();
+    const capture = api.captureText.bind(api);
+    api.captureText = async request => {
+      const material = await capture(request);
+      api.changed({ id: material.id, revision: material.revision });
+      return material;
+    };
+
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'new local material');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await screen.findByRole('complementary', { name: 'Материал' });
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Список материалов' }).getAttribute('aria-busy')).toBe('false'));
+
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies a canonical editor save to the parent and list without a second Vault read', async () => {
+    const { api, user } = await captured();
+    const list = vi.spyOn(api, 'listMaterials');
+    list.mockClear();
+    const save = api.saveEditorDocument.bind(api);
+    api.saveEditorDocument = async request => {
+      const result = await save(request);
+      api.changed({ id: request.id, revision: result.revision });
+      return result;
+    };
+    const editor = screen.getByTestId('markdown-editor');
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('canonical editor performance body');
+    await waitFor(() => expect(screen.getByText('Сохранено', { selector: '.note-editor-status' })).toBeTruthy(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByRole('complementary').getAttribute('data-revision')).toBe('2'));
+
+    expect(api.items[0].body).toBe('canonical editor performance body');
+    expect(screen.getByRole('button', { name: /canonical editor performance body/ })).toBeTruthy();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('replays a suppressed material:changed event when the mutation response fails', async () => {
+    const api = new FakeApi();
+    const user = userEvent.setup();
+    render(<App api={api} />);
+    const capture = api.captureText.bind(api);
+    api.captureText = async request => {
+      await capture(request);
+      api.changed();
+      throw new Error('response lost after commit');
+    };
+
+    await user.type(screen.getByLabelText('Текст', { exact: true }), 'committed synthetic material');
+    await user.click(screen.getByRole('button', { name: 'Сохранить локально' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Vemi Desktop'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /committed synthetic material/ })).toBeTruthy());
+
+    expect(api.items).toHaveLength(1);
+  });
+
   it('ignores an older material:changed fetch that resolves after a newer revision', async () => {
     const { api, user } = await captured();
     const editor = screen.getByTestId('markdown-editor');
@@ -701,6 +764,29 @@ describe('Alpha local desktop UI', () => {
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.type(search, 'needle'); await screen.findByRole('button', { name: /Ждёт подтверждения/ });
     await user.clear(search); await user.type(search, 'absent'); await screen.findByText(/Совпадений нет/);
+  });
+  it('runs an explicitly submitted search immediately without repeating the pending debounce', async () => {
+    const { api, user } = await captured();
+    await user.click(screen.getByRole('button', { name: 'Поиск' }));
+    const search = screen.getByLabelText('Поиск по тексту, названию и тегам');
+    const request = vi.spyOn(api, 'searchMaterials');
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(search, { target: { value: 'needle' } });
+      const submit = screen.getByRole('button', { name: 'Найти' });
+      await act(async () => { fireEvent.click(submit); });
+      expect(request.mock.calls).toEqual([[{ query: 'needle', limit: 100 }]]);
+      expect(screen.getByRole('button', { name: /Ждёт подтверждения/ })).toBeTruthy();
+
+      await act(async () => vi.advanceTimersByTimeAsync(201));
+      expect(request).toHaveBeenCalledTimes(1);
+
+      // Submitting again after the debounce is an explicit freshness check.
+      await act(async () => { fireEvent.click(submit); });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('cleans up subscriptions', async () => {
     const { api, unmount } = await captured(); unmount(); expect(api.removed).toHaveBeenCalled();

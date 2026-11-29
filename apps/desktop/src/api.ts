@@ -37,7 +37,7 @@ export interface VemiApi {
   openExternal(url: string): Promise<void>;
   onCloseRequested(handler: () => Promise<boolean>): Promise<UnlistenFn>;
   status(): Promise<StatusDto>;
-  subscribe(changed: () => void, failed: (error: CommandError) => void): Promise<UnlistenFn[]>;
+  subscribe(changed: (event: MaterialChanged) => void, failed: (error: CommandError) => void): Promise<UnlistenFn[]>;
 }
 export function localError(error: unknown): CommandError {
   if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error && typeof error.message === 'string') {
@@ -106,10 +106,10 @@ export class TauriApi implements VemiApi {
     });
   }
   status() { return this.call({ command: 'status' }, 'status'); }
-  async subscribe(changed: () => void, failed: (error: CommandError) => void) {
+  async subscribe(changed: (event: MaterialChanged) => void, failed: (error: CommandError) => void) {
     const handlers: UnlistenFn[] = [];
     try {
-      handlers.push(await listen<MaterialChanged>('material:changed', changed));
+      handlers.push(await listen<MaterialChanged>('material:changed', event => changed(event.payload)));
       handlers.push(await listen<CommandError>('error', e => failed(e.payload)));
       return handlers;
     } catch (error) { handlers.forEach(fn => fn()); throw error; }

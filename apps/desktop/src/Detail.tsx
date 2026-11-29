@@ -82,10 +82,11 @@ function sameMetadata(left: MaterialDto['metadata'], right: MaterialDto['metadat
     && left.tags.length === right.tags.length && left.tags.every((tag, index) => tag === right.tags[index]);
 }
 
-export function Detail({ material: m, api, busy, operate, close, report, refreshed, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase, invalidatePendingOperation, finishCloseAttempt }: {
+export function Detail({ material: m, api, busy, operate, close, report, refreshed, onEditorSavePending, registerEditorFlush, registerEditorCanonicalFlush, registerEditorRebase, invalidatePendingOperation, finishCloseAttempt }: {
   material: MaterialDto; api: VemiApi; busy: boolean;
   operate: (fn: () => Promise<MaterialDto>) => Promise<MaterialDto | undefined>;
   close: () => void; report: (e: unknown) => void; refreshed: (m: MaterialDto) => void;
+  onEditorSavePending?: (id: string, pending: boolean) => void;
   invalidatePendingOperation?: () => number;
   finishCloseAttempt?: (generation: number) => void;
   registerEditorFlush?: (flush: () => Promise<boolean>) => void;
@@ -118,13 +119,17 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const mutation = () => ({ id: m.id, expectedRevision: draftRef.current.revision });
-  const editorCanonicalSaved = useCallback((previousRevision: number, revision: number) => {
+  const advanceMetadataRevision = useCallback((previousRevision: number, revision: number) => {
     if (draftRef.current.revision === previousRevision) {
       const nextDraft = { ...draftRef.current, revision };
       draftRef.current = nextDraft;
       setDraft(nextDraft);
     }
   }, [setDraft]);
+  const editorCanonicalSaved = useCallback((previousRevision: number, revision: number, body: string) => {
+    advanceMetadataRevision(previousRevision, revision);
+    if (revision >= m.revision) refreshed({ ...m, body, revision });
+  }, [advanceMetadataRevision, m, refreshed]);
   const editorCanonicalRefreshed = useCallback((previousRevision: number, material: MaterialDto) => {
     // A refreshed Material may contain another writer's metadata. Keep the
     // metadata draft on its old CAS revision unless canonical fields are still
@@ -134,10 +139,10 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     if (sameMetadata(metadataBaseRef.current, material.metadata)
       || (pendingMetadata && sameMetadata(pendingMetadata, material.metadata))) {
       metadataBaseRef.current = { ...material.metadata, tags: [...material.metadata.tags] };
-      editorCanonicalSaved(previousRevision, material.revision);
+      advanceMetadataRevision(previousRevision, material.revision);
     }
     refreshed(material);
-  }, [editorCanonicalSaved, refreshed]);
+  }, [advanceMetadataRevision, refreshed]);
   const metadata = { title: draft.title, category: draft.category, project: draft.project, tags: draft.tags.split(',').map(s => s.trim()).filter(Boolean) };
   const suggestions = m.analysis.suggestedActions;
   const choices = useMemo(() => suggestionDraft.choices && typeof suggestionDraft.choices === 'object' && !Array.isArray(suggestionDraft.choices)
@@ -210,7 +215,7 @@ export function Detail({ material: m, api, busy, operate, close, report, refresh
     {failed && <p role="alert">Не удалось сохранить черновик на устройстве. Скопируйте правки перед закрытием.</p>}
     {suggestionDraftFailed && <p role="alert">Не удалось сохранить выбор предложений на устройстве. Подтвердите память, чтобы не потерять решение.</p>}
     {draft.revision !== m.revision && <p role="alert">Материал изменился. Ваш черновик сохранён. Скопируйте нужные правки и загрузите сохранённую версию.</p>}
-    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} onCanonicalMaterial={editorCanonicalRefreshed} readOnly={busy} />}
+    {(m.kind === 'text' || m.kind === 'url') && <MarkdownNoteEditor id={m.id} api={api} registerFlush={registerFlush} registerCanonicalFlush={registerEditorCanonicalFlush} registerRebase={registerEditorRebase} registerDiscard={registerDiscard} onCanonicalSave={editorCanonicalSaved} onCanonicalMaterial={editorCanonicalRefreshed} onSavePending={onEditorSavePending} readOnly={busy} />}
     <details><summary>Исходный материал</summary>{m.url && <p className="source">{m.url}</p>}<pre className="source">{m.body || (m.originalName ? `Оригинал: ${m.originalName}` : 'Текст отсутствует')}</pre></details>
     {m.originalRef && <><button disabled={busy} onClick={() => void inspect()}>Просмотреть сведения о файле</button>{original && <div data-testid="original-info"><p>{original.name} · {Math.ceil(original.sizeBytes / 1024)} КБ</p>{original.preview ? <pre>{original.preview}</pre> : <p className="hint">Предпросмотр этого формата пока недоступен. Оригинал сохранён на устройстве.</p>}</div>}</>}
     <h3>Название и организация</h3>
