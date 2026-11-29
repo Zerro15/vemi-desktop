@@ -12,8 +12,12 @@ const executable = resolve(process.argv[2] ?? 'src-tauri/target/debug/vemi-deskt
 const fixturesRoot = resolve(process.argv[3] ?? '');
 const output = resolve(process.argv[4] ?? 'performance-smoke-results.json');
 const repeats = Number(process.argv[5] ?? 5);
+const scenario = process.argv[6] ?? 'full';
 const counts = (process.env.VEMI_PERF_COUNTS ?? '100,1000,10000').split(',').map(Number);
-if (!fixturesRoot || repeats < 1 || repeats > 5 || counts.some(count => ![100, 1000, 10000].includes(count))) throw Error('Pass fixtures root, 1..5 repetitions and valid counts');
+if (!process.argv[3] || !Number.isInteger(repeats) || repeats < 1 || repeats > 5 ||
+    !['full', 'search-submit'].includes(scenario) || counts.some(count => ![100, 1000, 10000].includes(count))) {
+  throw Error('Pass fixtures root, 1..5 repetitions, valid counts and optionally search-submit');
+}
 const observations = [];
 let child;
 let browser;
@@ -52,6 +56,7 @@ async function launch(vault) {
   const vaultStart = performance.now();
   await page.getByRole('region', { name: 'Список материалов' }).waitFor({ state: 'visible' });
   await page.locator('section[aria-label="Список материалов"][aria-busy="false"]').waitFor();
+  if (scenario === 'search-submit') await page.locator('button.card').first().waitFor();
   return { startupMs, initialVaultReadyMs: elapsed(vaultStart) };
 }
 
@@ -76,12 +81,66 @@ async function timeNavigation(name) {
   return elapsed(start);
 }
 
+async function timeSubmittedSearch(count) {
+  await page.getByRole('button', { name: 'Поиск', exact: true }).click();
+  const input = page.getByRole('textbox', { name: 'Поиск по тексту, названию и тегам' });
+  const query = `Fixture ${count - 1}`;
+  const requests = [];
+  const trackRequest = request => {
+    if (request.method() !== 'POST' || !request.url().endsWith('/vemi_command')) return;
+    const command = request.postDataJSON()?.request;
+    if (command?.command === 'search_materials' && command.payload.query === query) requests.push(request);
+  };
+  page.on('request', trackRequest);
+  await input.evaluate(async (element, title) => {
+    const list = document.querySelector('section[aria-label="Список материалов"]');
+    const observer = new MutationObserver(() => {
+      const titles = list.querySelectorAll('button.card strong');
+      if ([...titles].some(result => result.textContent === title)) {
+        element.dataset.perfResult = String(performance.now());
+        observer.disconnect();
+      }
+    });
+    observer.observe(list, { childList: true, subtree: true });
+    element.focus();
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setValue.call(element, title);
+    element.dataset.perfInput = String(performance.now());
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, data: title, inputType: 'insertText' }));
+    // Give React a task boundary to render the query before submitting the form.
+    await new Promise(resolveTask => setTimeout(resolveTask, 0));
+    element.dataset.perfSubmit = String(performance.now());
+    element.form.requestSubmit();
+  }, query);
+  await page.locator('button.card').getByText(query, { exact: true }).waitFor();
+  const { inputToSubmitMs, submittedSearchMs, focused } = await input.evaluate(element => ({
+    inputToSubmitMs: Number(element.dataset.perfSubmit) - Number(element.dataset.perfInput),
+    submittedSearchMs: Number(element.dataset.perfResult) - Number(element.dataset.perfSubmit),
+    focused: element === document.activeElement,
+  }));
+  assert(inputToSubmitMs >= 0 && inputToSubmitMs < 200, `Search submission missed the debounce window (${inputToSubmitMs} ms)`);
+  assert(submittedSearchMs >= 0, 'Missing result DOM observation');
+  assert(focused, 'Search lost input focus');
+  // Fast searches can render before the baseline debounce timer issues its duplicate IPC.
+  await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
+  await page.locator('section[aria-label="Список материалов"][aria-busy="false"]').waitFor();
+  page.off('request', trackRequest);
+  const searchIpcMs = requests.map(request => request.timing().responseEnd).filter(ms => ms >= 0);
+  return { submittedSearchMs, inputToSubmitMs, searchIpcMs, searchIpcRequests: requests.length || null };
+}
+
 try {
   for (const count of counts) {
     for (let repeat = 1; repeat <= repeats; repeat++) {
-      const vault = join(fixturesRoot, `n${count}-r${repeat}`, 'vault');
+      const fixture = scenario === 'search-submit' ? 1 : repeat;
+      const vault = join(fixturesRoot, `n${count}-r${fixture}`, 'vault');
       console.error(`UI timing sample count=${count} repeat=${repeat}`);
       const first = await launch(vault);
+      if (scenario === 'search-submit') {
+        observations.push({ materials: count, repeat, ...first, ...await timeSubmittedSearch(count) });
+        await stop();
+        continue;
+      }
       const inboxMs = await timeNavigation('Входящие');
       await page.getByRole('button', { name: 'Поиск', exact: true }).click();
       const searchStart = performance.now();
@@ -120,7 +179,9 @@ try {
     }
   }
 
-  const metrics = ['startupMs', 'initialVaultReadyMs', 'inboxSwitchMs', 'searchMs', 'cardOpenMs', 'inputToDomMs', 'previewMs', 'autosaveMs', 'memorySwitchMs', 'restartToReadyMs'];
+  const metrics = scenario === 'search-submit'
+    ? ['startupMs', 'initialVaultReadyMs', 'submittedSearchMs', 'inputToSubmitMs']
+    : ['startupMs', 'initialVaultReadyMs', 'inboxSwitchMs', 'searchMs', 'cardOpenMs', 'inputToDomMs', 'previewMs', 'autosaveMs', 'memorySwitchMs', 'restartToReadyMs'];
   const summary = [];
   for (const count of counts) {
     const selected = observations.filter(item => item.materials === count);
@@ -132,7 +193,7 @@ try {
     summary.push({ materials: count, repetitions: selected.length, metrics: values });
   }
   await mkdir(dirname(output), { recursive: true });
-  await writeFile(output, JSON.stringify({ generatedAtUtc: new Date().toISOString(), platform: process.platform, method: 'Real Windows Tauri/WebView2 UI; fresh synthetic fixture per sample; UI wall times include IPC and rendering; nearest-rank p95; no external network.', observations, summary }, null, 2));
+  await writeFile(output, JSON.stringify({ generatedAtUtc: new Date().toISOString(), platform: process.platform, scenario, method: 'Real Windows Tauri/WebView2 UI; synthetic fixture per sample; UI wall times include IPC and rendering; nearest-rank p95; no external network.', observations, summary }, null, 2));
   console.log(JSON.stringify({ output, summary }));
 } catch (error) {
   await stop();
@@ -141,6 +202,7 @@ try {
   await writeFile(output, JSON.stringify({
     generatedAtUtc: new Date().toISOString(),
     platform: process.platform,
+    scenario,
     method: 'Real Windows Tauri/WebView2 UI; partial run; UI wall times include IPC and rendering; no external network.',
     status: 'incomplete',
     error: message.split('\n')[0],

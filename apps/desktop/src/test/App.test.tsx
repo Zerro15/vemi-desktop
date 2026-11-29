@@ -765,6 +765,29 @@ describe('Alpha local desktop UI', () => {
     await user.type(search, 'needle'); await screen.findByRole('button', { name: /Ждёт подтверждения/ });
     await user.clear(search); await user.type(search, 'absent'); await screen.findByText(/Совпадений нет/);
   });
+  it('runs an explicitly submitted search immediately without repeating the pending debounce', async () => {
+    const { api, user } = await captured();
+    await user.click(screen.getByRole('button', { name: 'Поиск' }));
+    const search = screen.getByLabelText('Поиск по тексту, названию и тегам');
+    const request = vi.spyOn(api, 'searchMaterials');
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(search, { target: { value: 'needle' } });
+      const submit = screen.getByRole('button', { name: 'Найти' });
+      await act(async () => { fireEvent.click(submit); });
+      expect(request.mock.calls).toEqual([[{ query: 'needle', limit: 100 }]]);
+      expect(screen.getByRole('button', { name: /Ждёт подтверждения/ })).toBeTruthy();
+
+      await act(async () => vi.advanceTimersByTimeAsync(201));
+      expect(request).toHaveBeenCalledTimes(1);
+
+      // Submitting again after the debounce is an explicit freshness check.
+      await act(async () => { fireEvent.click(submit); });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('cleans up subscriptions', async () => {
     const { api, unmount } = await captured(); unmount(); expect(api.removed).toHaveBeenCalled();
   });

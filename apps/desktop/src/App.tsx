@@ -42,6 +42,7 @@ export function App({ api }: { api: VemiApi }) {
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageError, setStorageError] = useState('');
   const generation = useRef(0);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const opening = useRef(0);
   const mutationInFlight = useRef(false);
   const mutationChangeEvents = useRef(new Map<string, MaterialChanged>());
@@ -109,7 +110,19 @@ export function App({ api }: { api: VemiApi }) {
     if (latest?.id === id && latest.revision >= event.revision) return;
     changedHandler.current?.(event);
   }, []);
-  useEffect(() => { const counter = generation; const timer = setTimeout(() => void refresh(), view === 'Поиск' ? 200 : 0); return () => { clearTimeout(timer); counter.current++; }; }, [refresh, view]);
+  useEffect(() => {
+    const counter = generation;
+    const timer = setTimeout(() => {
+      searchTimer.current = undefined;
+      void refresh();
+    }, view === 'Поиск' ? 200 : 0);
+    if (view === 'Поиск') searchTimer.current = timer;
+    return () => {
+      clearTimeout(timer);
+      searchTimer.current = undefined;
+      counter.current++;
+    };
+  }, [refresh, view]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); navigate('Поиск'); setTimeout(() => searchInput.current?.focus(), 0); }
@@ -288,6 +301,12 @@ export function App({ api }: { api: VemiApi }) {
       ? api.captureUrl({ metadata: metadata(title), url: draft.url.trim(), body: draft.body })
       : api.captureText({ metadata: metadata(title), body: draft.body }), true);
   }
+  function submitSearch(e: FormEvent) {
+    e.preventDefault();
+    clearTimeout(searchTimer.current);
+    searchTimer.current = undefined;
+    void refresh();
+  }
   const empty = view === 'Входящие' ? 'Всё разобрано. Новые материалы появятся здесь для подтверждения.' : view === 'Память' ? 'Здесь будет то, что вы подтвердили. Откройте материал во входящих и сохраните его в память.' : view === 'Поиск' ? query.trim() ? 'Совпадений нет. Попробуйте другое слово из текста, названия или тегов.' : 'Введите слово или фразу, которую хотите найти.' : 'Добавьте первый текст, ссылку или файл — он появится здесь.';
   return <div className="layout">
     <nav aria-label="Разделы"><div className="brand">Vemi<span>Личная память</span></div>
@@ -307,7 +326,7 @@ export function App({ api }: { api: VemiApi }) {
           <div className="actions"><button className="primary" disabled={busy || (!draft.body.trim() && !draft.url.trim())}>{busy ? 'Сохраняем…' : 'Сохранить локально'}</button><button type="button" disabled={busy} onClick={() => void operate(() => api.captureFile({ metadata: metadata(draft.title.trim() || 'Локальный файл') }))}>Добавить файл</button></div>
         </form><p className="hint">PDF, изображения и другие файлы до 32 МБ. Копия останется в Vemi. Ссылка сохраняется без загрузки страницы. Анализ не нужен для сохранения.</p></section>
       </>}
-      {view === 'Поиск' && <section><form onSubmit={e => { e.preventDefault(); void refresh(); }}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
+      {view === 'Поиск' && <section><form onSubmit={submitSearch}><label>Поиск по тексту, названию и тегам<input ref={searchInput} value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setItems([]); }} placeholder="Что хотите найти?" /></label><button>Найти</button></form><p className="hint">Поиск слов и фраз на устройстве · Ctrl+K. Текстовый слой PDF индексируется локально; сканы без текстового слоя не распознаются (OCR нет).</p></section>}
       {view === 'Настройки' && <section><h2>Ваши данные</h2><p>Материалы и копии файлов хранятся на этом устройстве. Ничего не отправляется в облако.</p>
         <h3>Резервная копия</h3><p>Выберите папку, где Vemi создаст новую проверенную копию материалов и оригиналов.</p><button className="primary" disabled={storageBusy} onClick={() => void storageAction('backup')}>{storageBusy ? 'Выполняется…' : 'Создать резервную копию'}</button>
         <h3>Состояние хранилища</h3><p>Проверка ничего не меняет и не восстанавливает автоматически.</p><button disabled={storageBusy} onClick={() => void storageAction('check')}>{storageBusy ? 'Проверяем…' : 'Проверить хранилище'}</button>
